@@ -23,6 +23,7 @@ publish = false
 facegate-core = { path = "crates/facegate-core" }
 facegate-camera = { path = "crates/facegate-camera" }
 facegate-emitter = { path = "crates/facegate-emitter" }
+facegate-vision = { path = "crates/facegate-vision" }
 
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

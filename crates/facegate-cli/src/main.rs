@@ -38,18 +38,31 @@ enum Command {
         /// TOML file with device, unit, selector and control.
         file: PathBuf,
     },
+    /// Show the IR emitter (UVC extension unit) controls of a camera.
+    EmitterProbe {
+        /// Video node, e.g. /dev/video2.
+        device: PathBuf,
+    },
     /// Check cameras, configuration, daemon and PAM module installation.
     Doctor,
-    /// Enrol a new face for a user (milestone M2).
+    /// Enrol a new face (run with sudo). Defaults to the user who ran sudo.
     Enroll {
         #[arg(long)]
         user: Option<String>,
         #[arg(long, default_value = "default")]
         label: String,
     },
-    /// Try to recognise the current user without authenticating (milestone M2).
-    Test,
-    /// Remove enrolled faces (milestone M2).
+    /// Try to recognise you, exactly as a login would, without logging in.
+    Test {
+        #[arg(long)]
+        user: Option<String>,
+    },
+    /// List enrolled faces.
+    List {
+        #[arg(long)]
+        user: Option<String>,
+    },
+    /// Remove enrolled faces.
     Remove {
         #[arg(long)]
         user: Option<String>,
@@ -58,8 +71,81 @@ enum Command {
     },
 }
 
+/// The target user: `--user`, else the user who ran sudo, else the current user.
+fn target_user(user: Option<String>) -> anyhow::Result<String> {
+    user.or_else(|| std::env::var("SUDO_USER").ok().filter(|u| !u.is_empty()))
+        .or_else(|| std::env::var("USER").ok())
+        .context("cannot determine the user; pass --user")
+}
+
+fn request(req: &Request, timeout: Duration) -> anyhow::Result<Response> {
+    let r = ipc::call(Path::new(ipc::DEFAULT_SOCKET), req, timeout)
+        .context("cannot reach facegated (is it running? `systemctl status facegated`)")?;
+    match r {
+        Response::Denied { reason } | Response::Error { reason } => anyhow::bail!("{reason}"),
+        other => Ok(other),
+    }
+}
+
+fn enroll(user: Option<String>, label: String) -> anyhow::Result<()> {
+    let user = target_user(user)?;
+    println!(
+        "Enrolling {user}: look at the camera and slowly move your head a little (left, right, up, down)..."
+    );
+    match request(&Request::Enroll { user: user.clone(), label }, Duration::from_secs(30))? {
+        Response::Enrolled { id, samples } => {
+            println!("Enrolled face #{id} for {user} ({samples} samples).");
+            Ok(())
+        }
+        Response::Unavailable { reason } => anyhow::bail!("{reason}"),
+        other => anyhow::bail!("unexpected reply: {other:?}"),
+    }
+}
+
+fn test(user: Option<String>) -> anyhow::Result<()> {
+    let user = target_user(user)?;
+    println!("Looking for {user}...");
+    let started = std::time::Instant::now();
+    let r =
+        request(&Request::Authenticate { user, service: "facegate-test".into() }, Duration::from_secs(40))?;
+    let took = started.elapsed();
+    match r {
+        Response::Success { similarity } => {
+            println!("Recognised (similarity {similarity:.3}) in {took:.2?}.");
+            Ok(())
+        }
+        Response::Failure { reason } => anyhow::bail!("not recognised: {reason}"),
+        Response::NotEnrolled => anyhow::bail!("no face enrolled; run `sudo facegate enroll`"),
+        Response::Unavailable { reason } => anyhow::bail!("unavailable: {reason}"),
+        other => anyhow::bail!("unexpected reply: {other:?}"),
+    }
+}
+
+fn list(user: Option<String>) -> anyhow::Result<()> {
+    let user = target_user(user)?;
+    match request(&Request::List { user: user.clone() }, Duration::from_secs(5))? {
+        Response::Faces { faces } if faces.is_empty() => println!("No faces enrolled for {user}."),
+        Response::Faces { faces } => {
+            for f in faces {
+                println!("#{:<3} {:<20} {} samples, created {}", f.id, f.label, f.samples, f.created);
+            }
+        }
+        other => anyhow::bail!("unexpected reply: {other:?}"),
+    }
+    Ok(())
+}
+
+fn remove(user: Option<String>, id: Option<u32>) -> anyhow::Result<()> {
+    let user = target_user(user)?;
+    match request(&Request::Remove { user: user.clone(), id }, Duration::from_secs(5))? {
+        Response::Removed { count } => println!("Removed {count} face record(s) for {user}."),
+        other => anyhow::bail!("unexpected reply: {other:?}"),
+    }
+    Ok(())
+}
+
 fn devices(json: bool) -> anyhow::Result<()> {
-    let cams = facegate_camera::list(Path::new(facegate_camera::SYSFS_V4L))?;
+    let cams = facegate_camera::list_system()?;
     if json {
         println!("{}", serde_json::to_string_pretty(&cams)?);
         return Ok(());
@@ -74,10 +160,11 @@ fn devices(json: bool) -> anyhow::Result<()> {
             SensorKind::Unknown => "?",
         };
         println!(
-            "{:<14} {:<4} {:<10} {}",
+            "{:<14} {:<4} {:<10} {:<12} {}",
             c.device.display(),
             kind,
             c.usb_id.as_deref().unwrap_or("-"),
+            c.formats.join(","),
             c.name
         );
     }
@@ -112,6 +199,38 @@ fn emitter_apply(file: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn hex(v: &Option<Vec<u8>>) -> String {
+    v.as_ref().map_or("-".into(), |b| b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" "))
+}
+
+fn emitter_probe(device: &Path) -> anyhow::Result<()> {
+    let node = device.file_name().context("device path has no file name")?;
+    let sysfs = Path::new(facegate_camera::SYSFS_V4L).join(node);
+    let units = facegate_emitter::descriptor::for_video_node(&sysfs)
+        .with_context(|| format!("reading USB descriptors for {}", device.display()))?;
+    if units.is_empty() {
+        println!("{} has no UVC extension units.", device.display());
+        return Ok(());
+    }
+    let dev = facegate_emitter::open(device)?;
+    for c in facegate_emitter::probe::probe(&dev, &units) {
+        println!(
+            "unit {:>2} selector {:>2} len {:>2} {} guid {}\n  cur [{}]\n  min [{}]\n  max [{}]\n  res [{}]\n  def [{}]",
+            c.unit,
+            c.selector,
+            c.len,
+            if c.settable() { "rw" } else { "ro" },
+            c.guid,
+            hex(&c.cur),
+            hex(&c.min),
+            hex(&c.max),
+            hex(&c.res),
+            hex(&c.def)
+        );
+    }
+    Ok(())
+}
+
 fn doctor() -> bool {
     let mut ok = true;
     let mut report = |good: bool, what: &str, detail: String| {
@@ -119,7 +238,7 @@ fn doctor() -> bool {
         ok &= good;
     };
 
-    match facegate_camera::list(Path::new(facegate_camera::SYSFS_V4L)) {
+    match facegate_camera::list_system() {
         Ok(cams) => {
             let ir = cams.iter().filter(|c| c.kind == SensorKind::Infrared).count();
             report(!cams.is_empty(), "cameras", format!("{} found, {ir} look like IR", cams.len()));
@@ -154,13 +273,14 @@ fn main() -> ExitCode {
         Command::Status => status(),
         Command::CheckConfig { path } => check_config(&path),
         Command::EmitterApply { file } => emitter_apply(&file),
+        Command::EmitterProbe { device } => emitter_probe(&device),
         Command::Doctor => {
             return if doctor() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
         }
-        Command::Enroll { .. } | Command::Test | Command::Remove { .. } => {
-            eprintln!("facegate: this command arrives in milestone M2 (see docs/PLAN.md)");
-            return ExitCode::from(2);
-        }
+        Command::Enroll { user, label } => enroll(user, label),
+        Command::Test { user } => test(user),
+        Command::List { user } => list(user),
+        Command::Remove { user, id } => remove(user, id),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

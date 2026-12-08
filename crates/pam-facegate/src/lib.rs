@@ -49,10 +49,7 @@ pub fn map_response(response: &Response) -> c_int {
     match response {
         Response::Success { .. } => code::PAM_SUCCESS,
         Response::Failure { .. } => code::PAM_AUTH_ERR,
-        Response::NotEnrolled
-        | Response::Unavailable { .. }
-        | Response::Denied { .. }
-        | Response::Pong { .. } => code::PAM_AUTHINFO_UNAVAIL,
+        _ => code::PAM_AUTHINFO_UNAVAIL,
     }
 }
 

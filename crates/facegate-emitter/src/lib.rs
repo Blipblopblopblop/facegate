@@ -6,10 +6,13 @@
 //! `UVCIOC_CTRL_QUERY` ioctl of the `uvcvideo` driver. This is the technique
 //! pioneered by `linux-enable-ir-emitter`; Facegate reimplements it in Rust.
 //!
-//! This crate provides the ioctl layer ([`uvc`]) and a persisted per-device
-//! configuration ([`EmitterConfig`]). Automatic discovery of the right
-//! unit/selector/value is milestone M1 (see `docs/PLAN.md`).
+//! * [`uvc`]: the ioctl layer.
+//! * [`descriptor`]: find a camera's extension units from its USB descriptors.
+//! * [`probe`]: read every advertised control (length, flags, min/max/current).
+//! * [`EmitterConfig`]: a known-good setting, persisted and applied before capture.
 
+pub mod descriptor;
+pub mod probe;
 pub mod uvc;
 
 use std::fs::OpenOptions;
@@ -73,7 +76,8 @@ impl EmitterConfig {
     }
 }
 
-fn open(path: &Path) -> Result<std::fs::File, Error> {
+/// Open a video node read-write, as `UVCIOC_CTRL_QUERY` requires.
+pub fn open(path: &Path) -> Result<std::fs::File, Error> {
     OpenOptions::new()
         .read(true)
         .write(true)

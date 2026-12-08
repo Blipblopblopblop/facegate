@@ -11,10 +11,12 @@ deny_remote = true        # never use face auth for remote (SSH) PAM sessions
 # device = "/dev/video2"  # unset = auto-detect, preferring IR cameras
 policy = "ir-only"        # "ir-only" (Tier A/B) or "allow-rgb" (Tier C, spoofable)
 enable_emitter = true
+emitter_dir = "/etc/facegate/emitters"
 warmup_frames = 5
 
 [recognition]
-threshold = 0.55          # cosine similarity; higher = stricter
+model_dir = "/usr/share/facegate/models"
+threshold = 0.5           # cosine similarity; higher = stricter
 required_matches = 2      # consecutive matching frames
 
 [security]

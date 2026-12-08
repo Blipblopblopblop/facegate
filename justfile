@@ -23,11 +23,23 @@ deny:
 doc:
     cargo doc --workspace --no-deps
 
-# Install to the system (needs root). See docs/user/INSTALL.md.
-install: 
-    cargo build --release
+# Download and verify the face models into ./models
+models:
+    ./packaging/models/fetch-models.sh models
+
+# Build release binaries (run as your user, before `sudo just install`)
+build: models
+    cargo build --release --locked
+
+# Install to the system (needs root; run `just build` first). See docs/user/INSTALL.md.
+install:
     install -Dm755 target/release/facegated /usr/bin/facegated
     install -Dm755 target/release/facegate /usr/bin/facegate
     install -Dm644 target/release/libpam_facegate.so /usr/lib/security/pam_facegate.so
     install -Dm644 packaging/systemd/facegated.service /usr/lib/systemd/system/facegated.service
-    install -Dm644 -b packaging/config/facegate.toml /etc/facegate/facegate.toml
+    install -Dm644 -t /usr/share/facegate/models models/face_detection_yunet_2023mar.onnx models/face_recognition_sface_2021dec.onnx
+    test -e /etc/facegate/facegate.toml || install -Dm644 packaging/config/facegate.toml /etc/facegate/facegate.toml
+    install -dm755 /etc/facegate/emitters
+    install -Dm755 packaging/pam/facegate-pam.sh /usr/bin/facegate-pam
+    systemctl daemon-reload
+    systemctl restart facegated || true

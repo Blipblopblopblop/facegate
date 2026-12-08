@@ -12,7 +12,11 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+facegate-camera.workspace = true
 facegate-core.workspace = true
+facegate-emitter.workspace = true
+facegate-vision.workspace = true
+toml.workspace = true
 libc.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

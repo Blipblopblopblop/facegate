@@ -73,6 +73,49 @@ pub fn load(state_dir: &Path, user: &str) -> Result<Option<UserStore>> {
     Ok(Some(store))
 }
 
+/// Write a user's templates atomically with mode 0600 inside a 0700 directory.
+pub fn save(state_dir: &Path, user: &str, store: &UserStore) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+
+    let path = user_path(state_dir, user)?;
+    let dir = path.parent().expect("user_path has a parent");
+    let io = |path: &Path| {
+        let path = path.to_path_buf();
+        move |source| Error::Io { path, source }
+    };
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(io(dir))?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(io(dir))?;
+
+    let tmp = dir.join(format!(".{user}.json.tmp"));
+    let json =
+        serde_json::to_vec_pretty(store).map_err(|source| Error::Store { path: path.clone(), source })?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(io(&tmp))?;
+    f.write_all(&json).and_then(|()| f.sync_all()).map_err(io(&tmp))?;
+    std::fs::rename(&tmp, &path).map_err(io(&path))
+}
+
+/// Delete a user's templates. Returns whether a file existed.
+pub fn delete(state_dir: &Path, user: &str) -> Result<bool> {
+    let path = user_path(state_dir, user)?;
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(Error::Io { path, source }),
+    }
+}
+
+/// Current time as Unix seconds.
+pub fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,6 +134,21 @@ mod tests {
     fn missing_user_is_not_enrolled() {
         let dir = std::env::temp_dir().join(format!("facegate-test-{}", std::process::id()));
         assert!(load(&dir, "nobody").unwrap().is_none());
+    }
+
+    #[test]
+    fn save_load_delete() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("facegate-store-{}", std::process::id()));
+        let mut s = UserStore::new("m");
+        s.faces.push(FaceTemplate { id: 1, label: "x".into(), created: now(), embeddings: vec![] });
+        save(&dir, "alice", &s).unwrap();
+        assert_eq!(load(&dir, "alice").unwrap(), Some(s));
+        let mode = std::fs::metadata(user_path(&dir, "alice").unwrap()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(delete(&dir, "alice").unwrap());
+        assert!(!delete(&dir, "alice").unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

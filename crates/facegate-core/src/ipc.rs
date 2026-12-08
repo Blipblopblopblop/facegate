@@ -29,6 +29,21 @@ pub enum Request {
     Ping,
     /// Try to authenticate `user` by face.
     Authenticate { user: String, service: String },
+    /// Capture and store a new face for `user` (root only).
+    Enroll { user: String, label: String },
+    /// Delete one face (`id`) or all faces of `user` (root or the user).
+    Remove { user: String, id: Option<u32> },
+    /// List the enrolled faces of `user` (root or the user).
+    List { user: String },
+}
+
+/// Summary of one enrolled face (no biometric data).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FaceInfo {
+    pub id: u32,
+    pub label: String,
+    pub created: u64,
+    pub samples: usize,
 }
 
 /// Outcome of a request.
@@ -55,6 +70,23 @@ pub enum Response {
     },
     /// The caller may not make this request.
     Denied {
+        reason: String,
+    },
+    /// A face was enrolled.
+    Enrolled {
+        id: u32,
+        samples: usize,
+    },
+    /// Faces were removed.
+    Removed {
+        count: usize,
+    },
+    /// Enrolled faces of a user.
+    Faces {
+        faces: Vec<FaceInfo>,
+    },
+    /// The request failed for an operational reason (e.g. no face seen during enrolment).
+    Error {
         reason: String,
     },
 }

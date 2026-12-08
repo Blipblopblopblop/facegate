@@ -5,6 +5,7 @@
 //! Keeping the heavy work here keeps the PAM module (which runs inside
 //! `sudo`, `login`, display managers and screen lockers) tiny.
 
+mod engine;
 mod peer;
 
 use std::io::{BufReader, Write};
@@ -16,10 +17,11 @@ use std::time::Duration;
 
 use anyhow::Context;
 use clap::Parser;
+use engine::Engine;
 use facegate_core::config::Config;
 use facegate_core::ipc::{self, Request, Response};
 use facegate_core::store;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 #[derive(Debug, Parser)]
 #[command(version, about)]
@@ -37,44 +39,60 @@ struct Args {
 
 #[derive(Debug)]
 struct Daemon {
-    config: Config,
-    state_dir: PathBuf,
+    engine: Engine,
+}
+
+/// Who may make a request about `user`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    /// Only root.
+    Root,
+    /// Root or the user themself.
+    RootOrSelf,
 }
 
 impl Daemon {
-    fn handle(&self, request: Request, peer_uid: u32) -> Response {
-        match request {
-            Request::Ping => Response::Pong {
-                protocol: ipc::PROTOCOL_VERSION,
-                version: env!("CARGO_PKG_VERSION").to_owned(),
-            },
-            Request::Authenticate { user, service } => self.authenticate(&user, &service, peer_uid),
-        }
-    }
-
-    fn authenticate(&self, user: &str, service: &str, peer_uid: u32) -> Response {
-        if let Err(e) = store::validate_user(user) {
-            return Response::Denied { reason: e.to_string() };
+    fn check(&self, user: &str, peer_uid: u32, access: Access) -> Result<(), Response> {
+        store::validate_user(user).map_err(|e| Response::Denied { reason: e.to_string() })?;
+        if peer_uid == 0 {
+            return Ok(());
         }
         // Root (sudo, login, display managers) may ask about anyone; everyone
-        // else (screen lockers) only about themselves.
-        if peer_uid != 0 && peer::username(peer_uid).as_deref() != Some(user) {
-            warn!(peer_uid, user, service, "denied: caller may only authenticate itself");
-            return Response::Denied { reason: "caller may only authenticate itself".into() };
+        // else (screen lockers, the CLI) only about themselves.
+        if access == Access::RootOrSelf && peer::username(peer_uid).as_deref() == Some(user) {
+            return Ok(());
         }
-        if !self.config.core.enabled {
-            return Response::Unavailable { reason: "face authentication is disabled".into() };
+        warn!(peer_uid, user, ?access, "request denied");
+        Err(Response::Denied {
+            reason: match access {
+                Access::Root => "this request needs root (use sudo)".into(),
+                Access::RootOrSelf => "caller may only act on its own account".into(),
+            },
+        })
+    }
+
+    fn handle(&self, request: Request, peer_uid: u32) -> Response {
+        let (user, access) = match &request {
+            Request::Ping => {
+                return Response::Pong {
+                    protocol: ipc::PROTOCOL_VERSION,
+                    version: env!("CARGO_PKG_VERSION").to_owned(),
+                };
+            }
+            Request::Enroll { user, .. } => (user, Access::Root),
+            Request::Authenticate { user, .. } | Request::Remove { user, .. } | Request::List { user } => {
+                (user, Access::RootOrSelf)
+            }
+        };
+        if let Err(r) = self.check(user, peer_uid, access) {
+            return r;
         }
-        match store::load(&self.state_dir, user) {
-            Ok(None) => Response::NotEnrolled,
-            Ok(Some(_templates)) => {
-                // Milestone M2: capture, detect, embed, check liveness, match.
-                Response::Unavailable { reason: "recognition pipeline not implemented yet".into() }
-            }
-            Err(e) => {
-                warn!(user, error = %e, "cannot load templates");
-                Response::Unavailable { reason: "template store error".into() }
-            }
+        match &request {
+            Request::Ping => unreachable!("handled above"),
+            Request::Authenticate { user, service } => self.engine.authenticate(user, service),
+            Request::Enroll { user, label } => self.engine.enroll(user, label),
+            Request::Remove { user, id } => self.engine.remove(user, *id),
+            Request::List { user } => self.engine.list(user),
         }
     }
 
@@ -82,9 +100,9 @@ impl Daemon {
         let uid = peer::uid(&stream).context("SO_PEERCRED")?;
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
         let request: Request = ipc::read_message(&mut BufReader::new(&stream))?;
-        info!(uid, ?request, "request");
+        debug!(uid, ?request, "request");
         let response = self.handle(request, uid);
-        info!(uid, ?response, "response");
+        debug!(uid, ?response, "response");
         let mut line = serde_json::to_string(&response)?;
         line.push('\n');
         (&stream).write_all(line.as_bytes())?;
@@ -103,7 +121,7 @@ fn main() -> anyhow::Result<()> {
 
     let args = Args::parse();
     let config = Config::load(&args.config)?;
-    let daemon = Arc::new(Daemon { config, state_dir: args.state_dir });
+    let daemon = Arc::new(Daemon { engine: Engine::new(config, args.state_dir) });
 
     if args.socket.exists() {
         std::fs::remove_file(&args.socket).context("removing stale socket")?;
@@ -137,7 +155,13 @@ mod tests {
     use super::*;
 
     fn daemon() -> Daemon {
-        Daemon { config: Config::default(), state_dir: "/nonexistent/facegate".into() }
+        Daemon {
+            engine: Engine::with_pipeline(
+                Config::default(),
+                "/nonexistent/facegate".into(),
+                Err("test".into()),
+            ),
+        }
     }
 
     #[test]
@@ -158,9 +182,21 @@ mod tests {
     }
 
     #[test]
+    fn enroll_needs_root() {
+        let r = daemon().handle(Request::Enroll { user: "root".into(), label: "x".into() }, 1000);
+        assert!(matches!(r, Response::Denied { .. }));
+    }
+
+    #[test]
+    fn other_users_are_denied() {
+        let r = daemon().handle(Request::List { user: "root".into() }, 65534);
+        assert!(matches!(r, Response::Denied { .. }));
+    }
+
+    #[test]
     fn disabled_is_unavailable() {
         let mut d = daemon();
-        d.config.core.enabled = false;
+        d.engine.config.core.enabled = false;
         let r = d.handle(Request::Authenticate { user: "nobody".into(), service: "sudo".into() }, 0);
         assert!(matches!(r, Response::Unavailable { .. }));
     }
