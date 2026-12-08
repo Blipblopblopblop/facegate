@@ -1,0 +1,21 @@
+[package]
+name = "pam-facegate"
+description = "PAM module (pam_facegate.so) that asks facegated to authenticate by face"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pam_facegate"
+# cdylib is the module PAM loads; rlib lets `cargo test` exercise the logic.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+facegate-core.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "facegate-vision"
+description = "Face detection, alignment, embedding and liveness interfaces for Facegate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+facegate-core.workspace = true
+
+[lints]
+workspace = true

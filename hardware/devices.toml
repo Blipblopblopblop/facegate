@@ -1,0 +1,15 @@
+# Facegate hardware database
+#
+# One [[device]] entry per camera model, keyed by USB vendor:product id.
+# Entries are added ONLY from verified reports (issue template "Hardware report"),
+# with the reporter's machine model and the Facegate version used.
+# Schema: docs/HARDWARE.md
+#
+# [[device]]
+# usb_id    = "xxxx:xxxx"          # from `facegate devices`
+# name      = "driver-reported name"
+# machines  = ["Vendor Model 2025"]
+# ir        = true
+# emitter   = { unit = 0, selector = 0, control = [] }   # omit if emitter works out of the box
+# status    = "verified"           # verified | partial | broken
+# reported  = "https://github.com/Blipblopblopblop/facegate/issues/<n>"

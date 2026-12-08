@@ -1,0 +1,104 @@
+# Architecture
+
+| Document ID | Revision | Status | Owner | Last updated |
+|---|---|---|---|---|
+| FG-ARC-001 | 1.0 | Approved | @Blipblopblopblop | 2026-12-08 |
+
+## 1. Components
+
+```text
+┌──────────────────────── user space, any caller ────────────────────────┐
+│ sudo · login · GDM · SDDM · LightDM · polkit · swaylock · hyprlock      │
+│                │ libpam                                                 │
+│        ┌───────▼────────┐          ┌──────────────┐                    │
+│        │ pam_facegate.so│          │ facegate CLI │                    │
+│        └───────┬────────┘          └──────┬───────┘                    │
+└────────────────┼──────────────────────────┼────────────────────────────┘
+                 │ /run/facegate/facegated.sock (JSON lines, SO_PEERCRED)
+┌────────────────▼──────────────────────────▼────────────────────────────┐
+│ facegated  (systemd service, sandboxed, no network)                     │
+│  ├─ facegate-core     config · IPC · template store · matching          │
+│  ├─ facegate-camera   V4L2 discovery and capture                        │
+│  ├─ facegate-emitter  UVC extension-unit IR emitter control             │
+│  └─ facegate-vision   detect → align → embed → liveness (ONNX Runtime)  │
+│            │                                   │                        │
+│     /dev/videoN                     /var/lib/facegate/models/*.json     │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+| Crate | Kind | Responsibility |
+|---|---|---|
+| `facegate-core` | lib | Configuration, IPC protocol, embeddings and matching, template store |
+| `facegate-camera` | lib | Find cameras, classify IR vs RGB, capture frames |
+| `facegate-emitter` | lib | `UVCIOC_CTRL_QUERY` wrapper; apply and discover emitter controls |
+| `facegate-vision` | lib | Pipeline traits now; ONNX implementations in M2 |
+| `facegated` | bin | Daemon: owns camera and templates, authorises callers, runs attempts |
+| `pam-facegate` | cdylib | `pam_facegate.so`: asks the daemon and maps answers to PAM codes |
+| `facegate-cli` | bin | `facegate`: enrolment, diagnostics, emitter tools |
+
+## 2. Why a daemon plus a thin PAM module
+
+PAM modules are loaded into many different processes. Some run as root, some
+as the user, some are long-lived (display managers) and some are sandboxed. Running
+ONNX Runtime and camera code inside every one of them, the way Howdy does with
+Python, causes slow starts, library conflicts and a large attack surface in
+privileged processes. Facegate's PAM module only:
+
+1. Reads the config and returns `PAM_IGNORE` if disabled.
+2. Returns `PAM_AUTHINFO_UNAVAIL` for remote sessions (`PAM_RHOST` set).
+3. Sends `Authenticate { user, service }` to the daemon with a timeout.
+4. Maps the answer: `Success` → `PAM_SUCCESS`, `Failure` → `PAM_AUTH_ERR`, anything else → `PAM_AUTHINFO_UNAVAIL`.
+5. Catches panics so they never unwind into C.
+
+See [ADR-0002](adr/0002-daemon-and-thin-pam-module.md).
+
+## 3. IPC protocol
+
+* Transport: Unix stream socket `/run/facegate/facegated.sock`, mode 0666.
+* Framing: one JSON object per line, at most 64 KiB.
+* Authorisation: the daemon reads the caller's uid with `SO_PEERCRED`. uid 0
+  may ask about any user. Any other uid may only ask about its own login name.
+  This lets unprivileged screen lockers work without letting user A probe user B.
+* Versioning: `Ping` returns `protocol`. Incompatible changes bump
+  `PROTOCOL_VERSION`.
+
+| Request | Responses |
+|---|---|
+| `{"type":"ping"}` | `pong` |
+| `{"type":"authenticate","user":"…","service":"…"}` | `success`, `failure`, `not_enrolled`, `unavailable`, `denied` |
+
+## 4. Authentication sequence (target design, M2)
+
+```text
+PAM          facegated                camera/emitter           vision
+ │ authenticate ─►│
+ │                │ check peer, lockout, enrolment
+ │                │ open device, apply emitter ─►│
+ │                │ discard warm-up frames ◄─────│
+ │                │ loop until timeout:
+ │                │   frame ◄────────────────────│
+ │                │   detect, align, embed, liveness ─────────────────►│
+ │                │   match vs templates (cosine ≥ threshold)
+ │                │   N consecutive matches ⇒ success
+ │                │ close device (always)
+ │◄── response ───│ log attempt (no biometric data)
+```
+
+## 5. Data at rest
+
+| Path | Content | Mode | Notes |
+|---|---|---|---|
+| `/etc/facegate/facegate.toml` | Configuration | 0644 | Optional; defaults are safe |
+| `/etc/facegate/emitters/*.toml` | Emitter controls per camera | 0644 | M1 |
+| `/var/lib/facegate/models/<user>.json` | Embeddings (biometric templates) | 0600, dir 0700 | Encrypted at rest from M4 |
+| `/usr/share/facegate/models/*.onnx` | Detector and embedder weights | 0644 | SHA-256 pinned |
+
+No images are stored unless `privacy.snapshot_failures = true`.
+
+## 6. Security boundaries
+
+The daemon runs under systemd with `PrivateNetwork`, `ProtectSystem=strict`,
+`ProtectHome`, an empty capability set, `RestrictAddressFamilies=AF_UNIX`, a
+system-call filter, and access to video devices only (see
+[`packaging/systemd/facegated.service`](../packaging/systemd/facegated.service)).
+The full analysis is in [THREAT_MODEL.md](THREAT_MODEL.md).

@@ -1,0 +1,9 @@
+# Default owners for everything in the repository.
+*                         @Blipblopblopblop
+
+# Security-critical paths need an explicit owner review.
+/crates/pam-facegate/     @Blipblopblopblop
+/crates/facegated/        @Blipblopblopblop
+/packaging/               @Blipblopblopblop
+/docs/SECURITY_MODEL.md   @Blipblopblopblop
+/docs/THREAT_MODEL.md     @Blipblopblopblop

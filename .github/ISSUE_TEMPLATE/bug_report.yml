@@ -1,0 +1,38 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug, triage]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `facegate doctor` and `facegate devices`
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Daemon log
+      description: "`journalctl -u facegated -b --no-pager | tail -n 100`"
+      render: text
+  - type: input
+    id: distro
+    attributes:
+      label: Distribution and version
+      placeholder: Fedora 43, Ubuntu 26.04, Arch ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Facegate version
+      placeholder: facegate --version
+    validations:
+      required: true

@@ -1,0 +1,176 @@
+//! System configuration (`/etc/facegate/facegate.toml`).
+//!
+//! Every field has a safe default so an empty file is a valid configuration.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Error, Result};
+
+/// Root of the configuration file.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub core: CoreConfig,
+    pub camera: CameraConfig,
+    pub recognition: RecognitionConfig,
+    pub security: SecurityConfig,
+    pub privacy: PrivacyConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CoreConfig {
+    /// Master switch. When `false` the PAM module returns `PAM_IGNORE` immediately.
+    pub enabled: bool,
+    /// Hard limit for one authentication attempt, in seconds.
+    pub timeout_secs: u32,
+    /// Refuse face authentication when the PAM session has a remote host (e.g. SSH).
+    pub deny_remote: bool,
+}
+
+impl Default for CoreConfig {
+    fn default() -> Self {
+        Self { enabled: true, timeout_secs: 4, deny_remote: true }
+    }
+}
+
+/// Which kind of camera a deployment accepts. See `docs/SECURITY_MODEL.md` for the tiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CameraPolicy {
+    /// Tier A/B: infrared camera required (default).
+    IrOnly,
+    /// Tier C: also allow RGB-only webcams. Spoofable with a photo; opt-in only.
+    AllowRgb,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CameraConfig {
+    /// Explicit device such as `/dev/video2`. `None` means auto-detect.
+    pub device: Option<PathBuf>,
+    pub policy: CameraPolicy,
+    /// Try to switch on the IR emitter before capturing.
+    pub enable_emitter: bool,
+    /// Frames to discard while auto-exposure settles.
+    pub warmup_frames: u32,
+}
+
+impl Default for CameraConfig {
+    fn default() -> Self {
+        Self { device: None, policy: CameraPolicy::IrOnly, enable_emitter: true, warmup_frames: 5 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RecognitionConfig {
+    /// Minimum cosine similarity (0.0 to 1.0) for a match. Higher means stricter.
+    pub threshold: f32,
+    /// Consecutive matching frames required before success.
+    pub required_matches: u32,
+}
+
+impl Default for RecognitionConfig {
+    fn default() -> Self {
+        Self { threshold: 0.55, required_matches: 2 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SecurityConfig {
+    /// Require IR liveness checks to pass (strongly recommended).
+    pub require_liveness: bool,
+    /// Failed face attempts before face auth is locked for the user.
+    pub lockout_after: u32,
+    /// Lockout duration in seconds.
+    pub lockout_secs: u32,
+}
+
+impl Default for SecurityConfig {
+    fn default() -> Self {
+        Self { require_liveness: true, lockout_after: 5, lockout_secs: 300 }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PrivacyConfig {
+    /// Save a snapshot of failed attempts. Off by default: snapshots are biometric data.
+    pub snapshot_failures: bool,
+}
+
+impl Config {
+    /// Parse a configuration from TOML text and validate it.
+    pub fn from_toml(text: &str, origin: &Path) -> Result<Self> {
+        let cfg: Config =
+            toml::from_str(text).map_err(|source| Error::Config { path: origin.to_path_buf(), source })?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Load a configuration file. A missing file yields the defaults.
+    pub fn load(path: &Path) -> Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Self::from_toml(&text, path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(source) => Err(Error::Io { path: path.to_path_buf(), source }),
+        }
+    }
+
+    /// Check value ranges that serde cannot express.
+    pub fn validate(&self) -> Result<()> {
+        let t = self.recognition.threshold;
+        if !(0.0..=1.0).contains(&t) || t.is_nan() {
+            return Err(Error::Invalid(format!("recognition.threshold must be in 0.0..=1.0, got {t}")));
+        }
+        if self.recognition.required_matches == 0 {
+            return Err(Error::Invalid("recognition.required_matches must be at least 1".into()));
+        }
+        if !(1..=30).contains(&self.core.timeout_secs) {
+            return Err(Error::Invalid("core.timeout_secs must be in 1..=30".into()));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_file_gives_defaults() {
+        let cfg = Config::from_toml("", Path::new("test")).unwrap();
+        assert_eq!(cfg, Config::default());
+        assert_eq!(cfg.camera.policy, CameraPolicy::IrOnly);
+        assert!(cfg.core.deny_remote);
+    }
+
+    #[test]
+    fn partial_override() {
+        let cfg = Config::from_toml(
+            "[recognition]\nthreshold = 0.7\n[camera]\npolicy = \"allow-rgb\"\n",
+            Path::new("test"),
+        )
+        .unwrap();
+        assert_eq!(cfg.recognition.threshold, 0.7);
+        assert_eq!(cfg.recognition.required_matches, 2);
+        assert_eq!(cfg.camera.policy, CameraPolicy::AllowRgb);
+    }
+
+    #[test]
+    fn rejects_unknown_keys_and_bad_ranges() {
+        assert!(Config::from_toml("[core]\nbogus = 1\n", Path::new("t")).is_err());
+        assert!(Config::from_toml("[recognition]\nthreshold = 1.5\n", Path::new("t")).is_err());
+        assert!(Config::from_toml("[core]\ntimeout_secs = 0\n", Path::new("t")).is_err());
+    }
+
+    #[test]
+    fn shipped_example_config_is_valid() {
+        let text = include_str!("../../../packaging/config/facegate.toml");
+        Config::from_toml(text, Path::new("facegate.toml")).unwrap();
+    }
+}

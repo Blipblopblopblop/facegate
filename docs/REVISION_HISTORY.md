@@ -1,0 +1,32 @@
+# Revision History
+
+| Document ID | Revision | Status | Owner | Last updated |
+|---|---|---|---|---|
+| FG-REF-001 | living | Living | @Blipblopblopblop | 2026-12-08 |
+
+This log records changes to **controlled documents** (see [INDEX.md](INDEX.md)).
+Software releases are recorded in [CHANGELOG.md](../CHANGELOG.md).
+
+## Rules
+
+* Editorial fixes (typos, links) bump the minor revision: 1.0 → 1.1.
+* Changes to requirements, design, security posture or procedures bump the major revision: 1.x → 2.0.
+* Every revision is a pull request. Add a row here and update the document's header in the same PR.
+* Newest entries first.
+
+## Log
+
+| Date | Document ID | Rev | Author | Change | PR / commit |
+|---|---|---|---|---|---|
+| 2026-12-08 | FG-GOV-001…008 | 1.0 | @Blipblopblopblop | Initial governance set: README, CONTRIBUTING, CoC, GOVERNANCE, SECURITY, SUPPORT, CHANGELOG, licences | initial commit |
+| 2026-12-08 | FG-PLN-001 | 1.0 | @Blipblopblopblop | Initial project plan: goals, milestones M0–M6, risks, metrics | initial commit |
+| 2026-12-08 | FG-ARC-001 | 1.0 | @Blipblopblopblop | Initial architecture | initial commit |
+| 2026-12-08 | FG-INV-001 | 1.0 | @Blipblopblopblop | Initial inventory | initial commit |
+| 2026-12-08 | FG-IDX-001 | 1.0 | @Blipblopblopblop | Document register created | initial commit |
+| 2026-12-08 | FG-REF-002 | 1.0 | @Blipblopblopblop | Glossary | initial commit |
+| 2026-12-08 | FG-SEC-001, FG-SEC-002 | 1.0 | @Blipblopblopblop | Security model, hardware tiers and threat model | initial commit |
+| 2026-12-08 | FG-PRV-001 | 1.0 | @Blipblopblopblop | Privacy and biometric data handling | initial commit |
+| 2026-12-08 | FG-HW-001 | 1.0 | @Blipblopblopblop | Hardware support and database schema | initial commit |
+| 2026-12-08 | FG-USR-001…003 | 1.0 | @Blipblopblopblop | User guides | initial commit |
+| 2026-12-08 | FG-DEV-001…003 | 1.0 | @Blipblopblopblop | Developer guides | initial commit |
+| 2026-12-08 | FG-ADR-0001…0004 | 1.0 | @Blipblopblopblop | First four architecture decisions | initial commit |

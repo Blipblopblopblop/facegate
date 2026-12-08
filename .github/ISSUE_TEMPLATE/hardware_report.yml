@@ -1,0 +1,43 @@
+name: Hardware report
+description: Report a camera that works, partly works, or does not work
+labels: [hardware]
+body:
+  - type: markdown
+    attributes:
+      value: Hardware reports build the compatibility database in `hardware/devices.toml`. Thank you!
+  - type: input
+    id: machine
+    attributes:
+      label: Machine (vendor and model)
+      placeholder: e.g. Lenovo ThinkPad X1 Carbon Gen 12
+    validations:
+      required: true
+  - type: textarea
+    id: devices
+    attributes:
+      label: Output of `facegate devices`
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: lsusb
+    attributes:
+      label: Output of `lsusb` (camera lines only)
+      render: text
+  - type: dropdown
+    id: status
+    attributes:
+      label: Result
+      options:
+        - Works, emitter on out of the box
+        - Works after emitter configuration
+        - IR camera found but emitter stays off
+        - No IR camera detected
+    validations:
+      required: true
+  - type: textarea
+    id: emitter
+    attributes:
+      label: Emitter configuration (if you found one)
+      description: Content of the emitter TOML file (unit, selector, control).
+      render: toml

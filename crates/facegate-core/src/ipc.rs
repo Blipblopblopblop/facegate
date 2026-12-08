@@ -1,0 +1,122 @@
+//! Protocol between clients (PAM module, CLI) and the `facegated` daemon.
+//!
+//! Transport: a Unix stream socket. Each message is one line of JSON.
+//! The daemon authorises callers with `SO_PEERCRED`: an unprivileged caller may
+//! only ask about its own account.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Error, Result};
+
+/// Default socket path (systemd `RuntimeDirectory=facegate`).
+pub const DEFAULT_SOCKET: &str = "/run/facegate/facegated.sock";
+
+/// Protocol version; bumped on incompatible changes.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Longest accepted message line, in bytes.
+pub const MAX_LINE: usize = 64 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Request {
+    /// Liveness probe; also returns the protocol version.
+    Ping,
+    /// Try to authenticate `user` by face.
+    Authenticate { user: String, service: String },
+}
+
+/// Outcome of a request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Response {
+    Pong {
+        protocol: u32,
+        version: String,
+    },
+    /// Face matched and liveness passed.
+    Success {
+        similarity: f32,
+    },
+    /// A face was seen but did not match, or liveness failed.
+    Failure {
+        reason: String,
+    },
+    /// The user has no enrolled face; fall through to the next PAM module.
+    NotEnrolled,
+    /// Face auth cannot run (no camera, disabled, locked out, timeout ...); fall through.
+    Unavailable {
+        reason: String,
+    },
+    /// The caller may not make this request.
+    Denied {
+        reason: String,
+    },
+}
+
+/// Send one request and wait for its response.
+pub fn call(socket: &Path, request: &Request, timeout: Duration) -> Result<Response> {
+    let ipc = |e: std::io::Error| Error::Ipc(format!("{}: {e}", socket.display()));
+
+    let mut stream = UnixStream::connect(socket).map_err(ipc)?;
+    stream.set_read_timeout(Some(timeout)).map_err(ipc)?;
+    stream.set_write_timeout(Some(timeout)).map_err(ipc)?;
+
+    let mut line = serde_json::to_string(request).map_err(|e| Error::Ipc(e.to_string()))?;
+    line.push('\n');
+    stream.write_all(line.as_bytes()).map_err(ipc)?;
+
+    read_message(&mut BufReader::new(stream))
+}
+
+/// Read one newline-terminated JSON message, refusing lines over [`MAX_LINE`].
+pub fn read_message<T, R>(reader: &mut R) -> Result<T>
+where
+    T: for<'de> Deserialize<'de>,
+    R: BufRead,
+{
+    let mut buf = Vec::new();
+    let mut limited = Read::take(reader, MAX_LINE as u64 + 1);
+    limited.read_until(b'\n', &mut buf).map_err(|e| Error::Ipc(e.to_string()))?;
+    if buf.len() > MAX_LINE {
+        return Err(Error::Ipc("message too long".into()));
+    }
+    if buf.is_empty() {
+        return Err(Error::Ipc("connection closed".into()));
+    }
+    serde_json::from_slice(&buf).map_err(|e| Error::Ipc(format!("bad message: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_format_is_stable() {
+        let r = Request::Authenticate { user: "ali".into(), service: "sudo".into() };
+        assert_eq!(
+            serde_json::to_string(&r).unwrap(),
+            r#"{"type":"authenticate","user":"ali","service":"sudo"}"#
+        );
+        assert_eq!(serde_json::to_string(&Response::NotEnrolled).unwrap(), r#"{"type":"not_enrolled"}"#);
+    }
+
+    #[test]
+    fn reads_one_line() {
+        let mut input = &b"{\"type\":\"ping\"}\n{\"type\":\"ping\"}\n"[..];
+        let r: Request = read_message(&mut input).unwrap();
+        assert_eq!(r, Request::Ping);
+    }
+
+    #[test]
+    fn rejects_oversized_and_empty() {
+        let big = vec![b'a'; MAX_LINE + 10];
+        assert!(read_message::<Request, _>(&mut &big[..]).is_err());
+        assert!(read_message::<Request, _>(&mut &b""[..]).is_err());
+    }
+}
