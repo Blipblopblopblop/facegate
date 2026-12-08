@@ -2,29 +2,41 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-HW-001 | 1.0 | Approved | @Blipblopblopblop | 2026-12-08 |
+| FG-HW-001 | 1.1 | Approved | @Blipblopblopblop | 2026-12-08 |
 
 ## 1. What "most devices" means
 
 | Camera type | Typical machines | Support |
 |---|---|---|
 | IR + RGB "Windows Hello" module, emitter on by default | Many recent business laptops | Tier A/B, works out of the box |
-| IR module, emitter off until a vendor UVC XU control is sent | Many consumer and business laptops | Tier A after `facegate emitter configure` (M1) |
+| IR module, emitter off until a vendor UVC XU control is sent | Many consumer and business laptops | Works after saving an emitter config (see §3) |
 | External Windows Hello webcams (USB) | Desktops | Tier A/B |
 | RGB-only webcam | Most other laptops and webcams | Tier C, opt-in, weaker |
 | MIPI/IPU6 cameras without IR | Some recent Intel laptops | Tier C when the libcamera/v4l2 loopback path works; IR not available |
 
-## 2. Find your camera
+## 2. Verified machines
+
+| Machine | Camera | IR node | Emitter control | Tier |
+|---|---|---|---|---|
+| Dell Latitude 3440 | Microdia `0c45:674c` Integrated_Webcam_FHD | `/dev/video2` (GREY 640×360) | unit 4, selector 6, `[1,3,2,0,0,0,0,0,0]` (default `[1,3,1,…]` leaves it off) | B (A once liveness lands) |
+
+## 3. Find your camera
 
 ```sh
-facegate devices          # lists /dev/video*, IR guess, USB id
-facegate doctor           # end-to-end health check
+facegate devices                 # capture nodes, IR/RGB, USB id, formats
+facegate emitter-probe /dev/video2   # extension-unit controls of the IR node
+facegate doctor                  # end-to-end health check
 ```
+
+If the IR image is dark, find the emitter control: run `facegate emitter-probe`,
+then try values between each control's `min` and `max`, writing them with
+`facegate emitter-apply <file.toml>` and checking whether the face lights up.
+Save the working file in `/etc/facegate/emitters/`. An automatic sweep is planned (M1.3).
 
 An IR camera usually appears as a second video node with "IR" or "Infrared"
 in its name and delivers grayscale (`GREY`) frames.
 
-## 3. Hardware database
+## 4. Hardware database
 
 `hardware/devices.toml` lists verified cameras and their emitter controls.
 Entries come only from hardware reports (issue template **Hardware report**)
@@ -40,16 +52,19 @@ that maintainers have reproduced or that include enough detail to confirm.
 | `ir` | bool | yes | Has an IR sensor |
 | `emitter` | table `{unit, selector, control}` | no | XU control that turns the emitter on |
 | `status` | `verified` · `partial` · `broken` | yes | Support level |
-| `reported` | URL | yes | Issue with the original report |
+| `reported` | URL or `maintainer-verified` | yes | Issue with the original report |
 
-## 4. Compatibility matrix (desktop integration, M3)
+## 5. Compatibility matrix (desktop integration, M3)
 
 | Integration | Status |
 |---|---|
-| sudo / su | Module works; enrolment pending (M2) |
+| sudo / su | PAM flow identical to the verified services (`facegate-pam enable sudo`); not yet tested interactively |
+| Plasma Login Manager (Plasma 6.8+) | PAM stack verified with `pamtest`; press Enter with an empty password |
+| SDDM | Same PAM flow as Plasma Login Manager (`facegate-pam enable sddm`); not yet tested on hardware |
+| KDE lock screen (`kde`) | ✅ Verified on hardware: press Enter with an empty password |
 | polkit | Planned M3 |
 | GDM | Planned M3 |
-| SDDM | Planned M3 |
 | LightDM | Planned M3 |
 | swaylock / hyprlock | Planned M3 |
-| KDE lock screen | Planned M3 |
+
+**Keyring note:** a face login cannot unlock KWallet or GNOME Keyring, because they are encrypted with your password. You will be asked for it once after logging in, unless the wallet has no password.

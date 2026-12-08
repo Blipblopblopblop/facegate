@@ -52,6 +52,11 @@ impl Engine {
     pub fn new(config: Config, state_dir: PathBuf) -> Self {
         let t = Instant::now();
         let pipeline = Pipeline::load(&config.recognition.model_dir).map_err(|e| e.to_string());
+        if config.security.require_liveness {
+            warn!(
+                "security.require_liveness is set but liveness detection is not implemented yet (M4); see docs/SECURITY_MODEL.md"
+            );
+        }
         match &pipeline {
             Ok(_) => info!(elapsed = ?t.elapsed(), "models loaded"),
             Err(e) => warn!(error = %e, "models unavailable; face authentication disabled"),

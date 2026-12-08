@@ -71,7 +71,7 @@ impl YuNet {
 
     /// Load with a custom square input size (a multiple of 32).
     pub fn load_with_size(path: &Path, input: usize) -> Result<Self, Error> {
-        if input == 0 || input % 32 != 0 {
+        if input == 0 || !input.is_multiple_of(32) {
             return Err(model_err(path, "input size must be a positive multiple of 32"));
         }
         let plan = tract_onnx::onnx()

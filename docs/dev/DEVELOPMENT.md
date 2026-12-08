@@ -13,7 +13,7 @@ rustup default stable && rustup component add rustfmt clippy
 ```
 
 `rust-toolchain.toml` pins the stable channel with rustfmt and clippy. The
-MSRV is **1.85** (edition 2024) and is tested in CI.
+MSRV is **1.88** (edition 2024) and is tested in CI.
 
 ## Everyday commands
 

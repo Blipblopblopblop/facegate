@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-IDX-001 | 1.0 | Approved | @Blipblopblopblop | 2026-12-08 |
+| FG-IDX-001 | 1.1 | Approved | @Blipblopblopblop | 2026-12-08 |
 
 The register of all controlled documents. Every document carries a header with
 its ID, revision and status. Changes are recorded in
@@ -57,7 +57,7 @@ REF = reference.
 
 | ID | Document | Status |
 |---|---|---|
-| FG-USR-001 | [Installation](user/INSTALL.md) | Draft (packages in M5) |
+| FG-USR-001 | [Installation](user/INSTALL.md) | Approved |
 | FG-USR-002 | [Configuration reference](user/CONFIGURATION.md) | Approved |
 | FG-USR-003 | [Troubleshooting](user/TROUBLESHOOTING.md) | Draft |
 
@@ -76,5 +76,6 @@ REF = reference.
 | FG-ADR-0000 | [ADR template](adr/0000-template.md) | n/a |
 | FG-ADR-0001 | [Use Rust](adr/0001-use-rust.md) | Accepted |
 | FG-ADR-0002 | [Daemon plus thin PAM module](adr/0002-daemon-and-thin-pam-module.md) | Accepted |
-| FG-ADR-0003 | [ONNX Runtime and model licensing](adr/0003-onnx-runtime-and-models.md) | Accepted |
+| FG-ADR-0003 | [ONNX Runtime and model licensing](adr/0003-onnx-runtime-and-models.md) | Accepted; runtime superseded by 0005 |
 | FG-ADR-0004 | [IR emitter control via UVC extension units](adr/0004-ir-emitter-uvc-xu.md) | Accepted |
+| FG-ADR-0005 | [tract (pure Rust) for inference](adr/0005-tract-inference.md) | Accepted |

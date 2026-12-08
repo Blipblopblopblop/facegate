@@ -7,16 +7,18 @@
 [![CI](https://github.com/Blipblopblopblop/facegate/actions/workflows/ci.yml/badge.svg)](https://github.com/Blipblopblopblop/facegate/actions/workflows/ci.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Blipblopblopblop/facegate/badge)](https://scorecard.dev/viewer/?uri=github.com/Blipblopblopblop/facegate)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![MSRV 1.85](https://img.shields.io/badge/MSRV-1.85-orange.svg)](docs/dev/DEVELOPMENT.md)
+[![MSRV 1.88](https://img.shields.io/badge/MSRV-1.88-orange.svg)](docs/dev/DEVELOPMENT.md)
 
 [Plan](docs/PLAN.md) · [Architecture](docs/ARCHITECTURE.md) · [Docs index](docs/INDEX.md) · [Inventory](docs/INVENTORY.md) · [Security model](docs/SECURITY_MODEL.md) · [Changelog](CHANGELOG.md)
 
 </div>
 
 > [!WARNING]
-> **Developer preview (v0.1).** The PAM module, daemon, IPC, configuration and
-> IR emitter layer work. Enrolment and recognition arrive in milestone **M2**.
-> Until then every request falls through to your password.
+> **Preview: works, but not production-ready.** Face login works end to end on
+> verified hardware (KDE lock screen, Plasma Login Manager / SDDM, sudo).
+> Missing for production: liveness/anti-spoofing (a printed photo may be
+> accepted), graphical enrolment like Windows Hello or Face ID, and distro
+> packages. See the [roadmap](#roadmap).
 
 ## What it is
 
@@ -34,11 +36,16 @@ looking at your camera. Your password still works every time.
 ## Quick start (from source)
 
 ```sh
-sudo pacman -S rustup just pam        # or see docs/user/INSTALL.md for Fedora / Debian
+sudo pacman -S rustup just clang pam     # Fedora / Debian: see docs/user/INSTALL.md
 git clone https://github.com/Blipblopblopblop/facegate && cd facegate
-just check                            # fmt, clippy, tests, cargo-deny
-facegate devices                      # after `sudo just install`
+just build && sudo just install && sudo systemctl enable --now facegated
+sudo facegate enroll                     # look at the camera
+facegate test                            # "Recognised (similarity 0.95) in 1.9s"
+sudo facegate-pam enable kde             # lock screen; also: plasmalogin, sddm, sudo
 ```
+
+Then press **Enter with an empty password** on the lock or login screen while
+looking at the camera.
 
 Full guide: [docs/user/INSTALL.md](docs/user/INSTALL.md).
 
@@ -63,9 +70,9 @@ sudo / GDM / SDDM / swaylock ──PAM──► pam_facegate.so ──Unix socke
 | Milestone | Scope | Status |
 |---|---|---|
 | M0 | Foundation: workspace, CI, governance, docs, PAM, IPC | ✅ v0.1.0 |
-| M1 | Hardware: V4L2 capture, IR detection, emitter auto-discovery | ⏳ |
-| M2 | Recognition: ONNX detection, embedding, enrolment | ⏳ |
-| M3 | Desktop integration: GDM, SDDM, lockers, polkit | ⏳ |
+| M1 | Hardware: V4L2 capture, IR detection, emitter control | 🟡 working; automatic emitter sweep open |
+| M2 | Recognition: YuNet + SFace on tract, enrolment | 🟡 working; latency and FAR evaluation open |
+| M3 | Desktop integration: KDE lock screen ✅, Plasma Login / SDDM, sudo; **GUI enrolment** | 🟡 |
 | M4 | Hardening: liveness, lockout, TPM template encryption, fuzzing | ⏳ |
 | M5 | Packages: deb, rpm, AUR, Nix; signed releases and SBOM | ⏳ |
 | M6 | 1.0 GA | ⏳ |
