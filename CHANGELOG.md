@@ -35,6 +35,9 @@ tracked separately in [docs/REVISION_HISTORY.md](docs/REVISION_HISTORY.md).
 - Emitter configs match cameras by USB id (`usb_id`), so they survive `/dev/videoN` renumbering; `device` is now optional.
 - IPC message limit 64 KiB → 256 KiB (preview images).
 
+### Fixed
+- Face unlock failed in daylight with "this camera does not strobe its IR emitter": sunlight's infrared lifted the emitter's off-phase frames (≈ 23) above the fixed darkness cut-off (12). Lit and unlit frames are now told apart relative to the last lit frame.
+
 ### Security
 - `facegate-pam` rejects service names that are not plain file names (it is now reachable through `pkexec`).
 - GUI toolkit font licences (OFL-1.1, Ubuntu Font Licence) allowed for that crate only in `deny.toml`.

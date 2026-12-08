@@ -17,8 +17,15 @@ use facegate_vision::liveness::{self, StrobeEvidence, StrobePolicy};
 use facegate_vision::{Detection, FaceSample, MODEL_ID, Pipeline};
 use tracing::{debug, info, warn};
 
-/// Mean brightness below which a frame counts as unlit (emitter off-phase or shutter closed).
+/// Mean brightness below which a frame always counts as unlit (shutter closed, or emitter off in the dark).
 const DARK_FRAME: f32 = 12.0;
+/// A frame darker than this fraction of the last lit frame is the emitter's off phase.
+/// Needed in daylight, where sunlight's infrared lifts the off phase well above [`DARK_FRAME`]
+/// (measured: on ≈ 61, off ≈ 23 at 08:40; off ≈ 3.5 at night).
+const UNLIT_RATIO: f32 = 0.7;
+/// Per unlit frame, the remembered lit level decays by this factor, so a lasting drop in
+/// light (lamp switched off) is not mistaken for a strobe for long.
+const LIT_LEVEL_DECAY: f32 = 0.85;
 /// Embeddings stored per enrolled face.
 const ENROLL_SAMPLES: usize = 8;
 /// Time allowed for enrolment.
@@ -77,10 +84,19 @@ struct Observation {
 struct Session<'a> {
     cam: Camera,
     pipeline: &'a Pipeline,
-    prev: Option<GrayFrame>,
+    /// Previous frame and whether it was unlit.
+    prev: Option<(GrayFrame, bool)>,
     hint: Option<Detection>,
+    /// Mean brightness of recent lit frames (0 = none yet).
+    lit_level: f32,
     lit_frames: usize,
     unlit_frames: usize,
+}
+
+/// Whether a frame with brightness `mean` is the emitter's off phase, given the
+/// brightness of recent lit frames (`lit_level`, 0 if none yet).
+fn is_unlit(mean: f32, lit_level: f32) -> bool {
+    mean < DARK_FRAME || (lit_level > 0.0 && mean < lit_level * UNLIT_RATIO)
 }
 
 impl Session<'_> {
@@ -88,11 +104,14 @@ impl Session<'_> {
     fn next(&mut self) -> Result<Option<Observation>, Response> {
         let frame =
             self.cam.frame().map_err(|e| Response::Unavailable { reason: format!("capture: {e}") })?;
-        if frame.mean() < DARK_FRAME {
+        let mean = frame.mean();
+        if is_unlit(mean, self.lit_level) {
             self.unlit_frames += 1;
-            self.prev = Some(frame);
+            self.lit_level *= LIT_LEVEL_DECAY;
+            self.prev = Some((frame, true));
             return Ok(None);
         }
+        self.lit_level = mean;
         self.lit_frames += 1;
         let err = |e: facegate_vision::Error| Response::Unavailable { reason: e.to_string() };
         let face = self.pipeline.locate(&frame, self.hint.as_ref()).map_err(err)?;
@@ -107,12 +126,10 @@ impl Session<'_> {
             None => None,
         };
         let evidence = match (&sample, &self.prev) {
-            (Some(s), Some(prev)) if prev.mean() < DARK_FRAME => {
-                liveness::strobe_evidence(&frame, prev, &s.detection)
-            }
+            (Some(s), Some((prev, true))) => liveness::strobe_evidence(&frame, prev, &s.detection),
             _ => None,
         };
-        self.prev = Some(frame.clone());
+        self.prev = Some((frame.clone(), false));
         Ok(Some(Observation { frame, sample, evidence }))
     }
 
@@ -247,7 +264,7 @@ impl Engine {
         for _ in 0..self.config.camera.warmup_frames {
             cam.frame().map_err(|e| Response::Unavailable { reason: format!("capture: {e}") })?;
         }
-        Ok(Session { cam, pipeline, prev: None, hint: None, lit_frames: 0, unlit_frames: 0 })
+        Ok(Session { cam, pipeline, prev: None, hint: None, lit_level: 0.0, lit_frames: 0, unlit_frames: 0 })
     }
 
     fn scan(
@@ -553,6 +570,39 @@ mod tests {
 
     fn det(landmarks: [(f32, f32); 5]) -> Detection {
         Detection { x: 0.0, y: 0.0, width: 100.0, height: 100.0, score: 0.9, landmarks }
+    }
+
+    /// Replays a frame-brightness sequence through the lit/unlit classifier.
+    fn classify(means: &[f32]) -> Vec<bool> {
+        let mut level = 0.0;
+        means
+            .iter()
+            .map(|&m| {
+                let unlit = is_unlit(m, level);
+                level = if unlit { level * LIT_LEVEL_DECAY } else { m };
+                unlit
+            })
+            .collect()
+    }
+
+    #[test]
+    fn strobe_detected_at_night_and_in_daylight() {
+        // Night (measured): off phase near black.
+        assert_eq!(classify(&[58.0, 3.5, 60.0, 3.4, 61.0]), [false, true, false, true, false]);
+        // Daylight (measured 2026-12-09 08:40): off phase lifted to ~23 by sunlight.
+        assert_eq!(
+            classify(&[41.4, 56.9, 24.5, 61.6, 22.1, 60.1, 22.3]),
+            [false, false, true, false, true, false, true]
+        );
+    }
+
+    #[test]
+    fn steady_camera_is_never_unlit_and_closed_shutter_always_is() {
+        assert!(classify(&[50.0, 49.0, 51.0, 48.0, 50.0]).iter().all(|u| !u));
+        assert!(classify(&[2.0, 2.1, 1.9]).iter().all(|&u| u));
+        // Light drops for good: misread only briefly, then accepted as the new lit level.
+        let c = classify(&[60.0, 35.0, 35.0, 35.0, 35.0, 35.0]);
+        assert!(!c[c.len() - 1]);
     }
 
     #[test]
