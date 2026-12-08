@@ -21,10 +21,6 @@ allow = [
   "Unicode-3.0",
   "Zlib",
 ]
-# Fonts bundled by the GUI toolkit (egui): permissive font licences, scoped to that crate only.
-exceptions = [
-  { crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] },
-]
 
 [bans]
 multiple-versions = "warn"

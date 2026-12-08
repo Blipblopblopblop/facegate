@@ -10,7 +10,7 @@ tracked separately in [docs/REVISION_HISTORY.md](docs/REVISION_HISTORY.md).
 ### Added
 - Working face authentication: V4L2 capture, YuNet detection, 5-point alignment, SFace embeddings on tract (pure Rust), N-consecutive-match loop with dark-frame skipping.
 - `facegate enroll | test | list | remove` over new IPC requests.
-- **Face Unlock** settings app (`facegate-settings`, egui): live circular preview, progress ring, guidance hints, face list, try-it button, and switches for lock screen / login screen / sudo (via `pkexec facegate-pam`).
+- **Face Unlock** settings app (`facegate-settings`): native KDE app (Qt Quick + Kirigami, Rust backend through cxx-qt, ADR-0006) with a circular live preview, segmented progress ring, guidance hints, face list, test button, and switches for lock screen / login screen / sudo (via `pkexec facegate-pam`). `--screenshot <file>` renders it off-screen for documentation.
 - Self-service enrolment: a user may enrol their own face after confirming their own password through polkit (`io.github.blipblopblopblop.facegate.enroll`, `auth_self`); enrolling another account still needs root.
 - Streaming enrolment progress (`Progress` IPC messages with an optional preview image); the CLI shows a progress bar. Closing the client cancels enrolment.
 - Strobe liveness check: the face must brighten when the camera's IR emitter fires (lit vs. unlit frame), which rejects phone/monitor screens and unlit replays. `security.require_liveness` (default on) refuses cameras that do not strobe.

@@ -9,9 +9,9 @@ pkgdesc="Face unlock for Linux (Windows Hello style) using IR cameras: PAM modul
 arch=('x86_64' 'aarch64')
 url="https://github.com/Blipblopblopblop/facegate"
 license=('Apache-2.0 OR MIT' 'MIT' 'Apache-2.0')
-depends=('gcc-libs' 'glibc' 'pam' 'polkit' 'systemd' 'libglvnd' 'libxkbcommon' 'wayland')
+depends=('gcc-libs' 'glibc' 'pam' 'polkit' 'systemd'
+         'qt6-base' 'qt6-declarative' 'kirigami' 'kirigami-addons' 'qqc2-desktop-style')
 makedepends=('cargo' 'clang' 'git')
-optdepends=('libx11: setup app on X11 sessions')
 backup=('etc/facegate/facegate.toml')
 install=facegate.install
 options=('!lto' '!debug')

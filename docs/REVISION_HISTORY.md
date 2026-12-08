@@ -18,6 +18,8 @@ Software releases are recorded in [CHANGELOG.md](../CHANGELOG.md).
 
 | Date | Document ID | Rev | Author | Change | PR / commit |
 |---|---|---|---|---|---|
+| 2026-12-09 | FG-ADR-0006 | 1.0 | @Blipblopblopblop | New: native Qt/Kirigami settings app through cxx-qt (replaces egui) | feat/face-login |
+| 2026-12-09 | FG-IDX-001 | 1.2 | @Blipblopblopblop | Register ADR-0006 | feat/face-login |
 | 2026-12-09 | FG-SEC-001 | 2.0 | @Blipblopblopblop | Strobe liveness implemented and measured; printed-photo limit and glint result documented; polkit self-enrolment | feat/face-login |
 | 2026-12-09 | FG-SEC-002 | 1.2 | @Blipblopblopblop | Threats updated for polkit enrolment, strobe liveness and pkexec helper | feat/face-login |
 | 2026-12-09 | FG-ARC-001 | 1.2 | @Blipblopblopblop | Settings app, streaming progress, emitter auto-setup, tracking pipeline | feat/face-login |

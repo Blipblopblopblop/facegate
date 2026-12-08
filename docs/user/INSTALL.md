@@ -26,9 +26,9 @@ attestations: `gh attestation verify <file> --repo Blipblopblopblop/facegate`.
 
 | Distro | Build dependencies |
 |---|---|
-| Arch / CachyOS | `sudo pacman -S rustup just clang pam` |
-| Fedora | `sudo dnf install rustup just clang-devel pam-devel` |
-| Debian / Ubuntu | `sudo apt install rustup just libclang-dev libpam0g-dev` |
+| Arch / CachyOS | `sudo pacman -S rustup just clang pam qt6-base qt6-declarative kirigami kirigami-addons qqc2-desktop-style` |
+| Fedora | `sudo dnf install rustup just clang-devel pam-devel qt6-qtbase-devel qt6-qtdeclarative-devel kf6-kirigami kf6-kirigami-addons kf6-qqc2-desktop-style` |
+| Debian / Ubuntu | `sudo apt install rustup just libclang-dev libpam0g-dev qt6-base-dev qt6-declarative-dev qmake6 qml6-module-org-kde-kirigami qml6-module-org-kde-kirigamiaddons-formcard qml6-module-org-kde-desktop` |
 
 ```sh
 rustup default stable

@@ -20,7 +20,7 @@ these items.
 | C-06 | pam-facegate | `crates/pam-facegate` | `pam_facegate.so` | 0.2.0 | Implemented |
 | C-07 | facegate-cli | `crates/facegate-cli` | `facegate` binary | 0.2.0 | enroll, test, list, remove, devices, emitter-probe, emitter-configure, doctor |
 | C-08 | facegate-pam | `packaging/pam/facegate-pam.sh` | `facegate-pam` script | 0.2.0 | Enable/disable per PAM service |
-| C-09 | facegate-settings | `crates/facegate-settings` | `facegate-settings` binary ("Face Unlock") | 0.2.0 | Enrolment with live preview, test, face list, PAM switches |
+| C-09 | facegate-settings | `crates/facegate-settings` | `facegate-settings` binary ("Face Unlock", Qt/Kirigami) | 0.2.0 | Enrolment with live preview, test, face list, PAM switches |
 
 ## 2. Installed files
 
@@ -68,9 +68,10 @@ shipped example file parses.
 | `v4l` | V4L2 capture (build needs libclang) | MIT |
 | `zbus` | polkit `CheckAuthorization` over the system bus (daemon) | MIT |
 | `base64` | Preview images in IPC | MIT OR Apache-2.0 |
-| `eframe` / `egui` | Settings app GUI (bundles fonts under OFL-1.1 and the Ubuntu Font Licence) | MIT OR Apache-2.0 |
+| `cxx-qt`, `cxx-qt-lib`, `cxx-qt-lib-extras`, `cxx` | Rust ↔ Qt bridge for the settings app (ADR-0006) | MIT OR Apache-2.0 |
+| `png` | Preview frames for the settings app | MIT OR Apache-2.0 |
 
-System libraries: `libpam` (link-time, PAM module only) and glibc or musl.
+System libraries: `libpam` (link-time, PAM module only) and glibc or musl. The settings app links Qt 6 (Core, Gui, Qml, Quick, Widgets; LGPL-3.0, dynamically linked) and loads Kirigami, Kirigami Addons and the KDE desktop QML style (LGPL) at run time.
 The complete transitive list is checked by `cargo deny check` in CI against
 [`deny.toml`](../deny.toml).
 
