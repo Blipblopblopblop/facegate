@@ -4,6 +4,7 @@
 
 [core]
 enabled = true
+show_messages = true      # "Looking for your face..." on login/lock screens and in sudo
 timeout_secs = 4          # hard limit for one attempt (1-30)
 deny_remote = true        # never use face auth for remote (SSH) PAM sessions
 
@@ -12,7 +13,7 @@ deny_remote = true        # never use face auth for remote (SSH) PAM sessions
 policy = "ir-only"        # "ir-only" (Tier A/B) or "allow-rgb" (Tier C, spoofable)
 enable_emitter = true
 emitter_dir = "/etc/facegate/emitters"
-warmup_frames = 5
+warmup_frames = 0         # frames to discard after the stream starts
 
 [recognition]
 model_dir = "/usr/share/facegate/models"
@@ -20,7 +21,7 @@ threshold = 0.5           # cosine similarity; higher = stricter
 required_matches = 2      # consecutive matching frames
 
 [security]
-require_liveness = true
+require_liveness = true   # face must be lit by the camera's strobing IR emitter
 lockout_after = 5         # failed attempts before face auth is locked
 lockout_secs = 300
 

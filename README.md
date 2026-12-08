@@ -14,11 +14,11 @@
 </div>
 
 > [!WARNING]
-> **Preview: works, but not production-ready.** Face login works end to end on
-> verified hardware (KDE lock screen, Plasma Login Manager / SDDM, sudo).
-> Missing for production: liveness/anti-spoofing (a printed photo may be
-> accepted), graphical enrolment like Windows Hello or Face ID, and distro
-> packages. See the [roadmap](#roadmap).
+> **Beta (v0.2).** Face login works end to end on verified hardware (KDE lock
+> screen, Plasma Login Manager / SDDM, sudo), with a Windows Hello–style setup
+> app and IR strobe liveness that rejects screens and video replays. **A printed
+> photo may still be accepted**: see the
+> [security model](docs/SECURITY_MODEL.md#2-current-limitations-v0x) and the [roadmap](#roadmap).
 
 ## What it is
 
@@ -33,19 +33,28 @@ looking at your camera. Your password still works every time.
 > Face authentication is convenience authentication. It is weaker than a strong
 > password. Read the [security model](docs/SECURITY_MODEL.md) before deploying.
 
-## Quick start (from source)
+## Quick start
+
+Arch / CachyOS:
 
 ```sh
-sudo pacman -S rustup just clang pam     # Fedora / Debian: see docs/user/INSTALL.md
-git clone https://github.com/Blipblopblopblop/facegate && cd facegate
-just build && sudo just install && sudo systemctl enable --now facegated
-sudo facegate enroll                     # look at the camera
-facegate test                            # "Recognised (similarity 0.95) in 1.9s"
-sudo facegate-pam enable kde             # lock screen; also: plasmalogin, sddm, sudo
+git clone https://github.com/Blipblopblopblop/facegate && cd facegate/packaging/arch
+makepkg -si
 ```
 
-Then press **Enter with an empty password** on the lock or login screen while
-looking at the camera.
+Other distributions, from source:
+
+```sh
+git clone https://github.com/Blipblopblopblop/facegate && cd facegate
+just build && sudo just install && sudo systemctl enable --now facegated
+```
+
+Then open **Face Unlock** from the application menu, set up your face, and
+choose where to use it (lock screen, login screen, sudo). Terminal equivalent:
+`facegate enroll`, `facegate test`, `sudo facegate-pam enable kde`.
+
+On the lock or login screen, look at the camera and press **Enter with an
+empty password**.
 
 Full guide: [docs/user/INSTALL.md](docs/user/INSTALL.md).
 
@@ -64,17 +73,18 @@ sudo / GDM / SDDM / swaylock ──PAM──► pam_facegate.so ──Unix socke
 | [`facegated`](crates/facegated) | Sandboxed system daemon |
 | [`pam-facegate`](crates/pam-facegate) | `pam_facegate.so` |
 | [`facegate-cli`](crates/facegate-cli) | `facegate` admin and diagnostics tool |
+| [`facegate-settings`](crates/facegate-settings) | **Face Unlock** setup app |
 
 ## Roadmap
 
 | Milestone | Scope | Status |
 |---|---|---|
 | M0 | Foundation: workspace, CI, governance, docs, PAM, IPC | ✅ v0.1.0 |
-| M1 | Hardware: V4L2 capture, IR detection, emitter control | 🟡 working; automatic emitter sweep open |
-| M2 | Recognition: YuNet + SFace on tract, enrolment | 🟡 working; latency and FAR evaluation open |
-| M3 | Desktop integration: KDE lock screen ✅, Plasma Login / SDDM, sudo; **GUI enrolment** | 🟡 |
-| M4 | Hardening: liveness, lockout, TPM template encryption, fuzzing | ⏳ |
-| M5 | Packages: deb, rpm, AUR, Nix; signed releases and SBOM | ⏳ |
+| M1 | Hardware: V4L2 capture, IR detection, emitter control, automatic emitter setup | ✅ v0.2 |
+| M2 | Recognition: YuNet + SFace on tract, enrolment, tracking | 🟡 working; FAR evaluation open |
+| M3 | Desktop integration: KDE lock screen ✅, Plasma Login ✅, sudo ✅, GUI enrolment ✅, PAM messages ✅ | 🟡 distro PAM profiles open |
+| M4 | Hardening: strobe liveness ✅, lockout ✅; printed-photo PAD, TPM template encryption, fuzzing | 🟡 |
+| M5 | Packages: Arch ✅, provenance-attested releases ✅; deb, rpm, Nix, SBOM | 🟡 |
 | M6 | 1.0 GA | ⏳ |
 
 Details and acceptance criteria: [docs/PLAN.md](docs/PLAN.md).

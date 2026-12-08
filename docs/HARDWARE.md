@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-HW-001 | 1.1 | Approved | @Blipblopblopblop | 2026-12-08 |
+| FG-HW-001 | 1.2 | Approved | @Blipblopblopblop | 2026-12-09 |
 
 ## 1. What "most devices" means
 
@@ -25,13 +25,23 @@
 ```sh
 facegate devices                 # capture nodes, IR/RGB, USB id, formats
 facegate emitter-probe /dev/video2   # extension-unit controls of the IR node
+sudo facegate emitter-configure  # find the emitter control automatically and save it
 facegate doctor                  # end-to-end health check
 ```
 
-If the IR image is dark, find the emitter control: run `facegate emitter-probe`,
-then try values between each control's `min` and `max`, writing them with
-`facegate emitter-apply <file.toml>` and checking whether the face lights up.
-Save the working file in `/etc/facegate/emitters/`. An automatic sweep is planned (M1.3).
+Cameras listed in the hardware database (§4) with status `verified` get their
+emitter switched on automatically. For other cameras, sit in front of the
+camera and run `sudo facegate emitter-configure`. It changes one byte of each
+settable extension-unit control at a time (within the `min`..`max` the camera
+reports), measures the image brightness, restores every control it tried, and
+keeps the value that brightens the scene clearly (≥ 1.5× and ≥ +20 grey
+levels). The result is saved as `/etc/facegate/emitters/<vendor>-<product>.toml`
+and matched by USB id. Please send it as a **Hardware report** so it can be
+added to the database.
+
+If nothing is found, the emitter may need a multi-byte value: use
+`facegate emitter-probe`, try values by hand with
+`facegate emitter-apply <file.toml>`, and open a hardware report.
 
 An IR camera usually appears as a second video node with "IR" or "Infrared"
 in its name and delivers grayscale (`GREY`) frames.

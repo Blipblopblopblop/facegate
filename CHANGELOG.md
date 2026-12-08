@@ -9,7 +9,16 @@ tracked separately in [docs/REVISION_HISTORY.md](docs/REVISION_HISTORY.md).
 
 ### Added
 - Working face authentication: V4L2 capture, YuNet detection, 5-point alignment, SFace embeddings on tract (pure Rust), N-consecutive-match loop with dark-frame skipping.
-- `facegate enroll | test | list | remove` over new IPC requests; enrolment is root-only.
+- `facegate enroll | test | list | remove` over new IPC requests.
+- **Face Unlock** settings app (`facegate-settings`, egui): live circular preview, progress ring, guidance hints, face list, try-it button, and switches for lock screen / login screen / sudo (via `pkexec facegate-pam`).
+- Self-service enrolment: a user may enrol their own face after confirming their own password through polkit (`io.github.blipblopblopblop.facegate.enroll`, `auth_self`); enrolling another account still needs root.
+- Streaming enrolment progress (`Progress` IPC messages with an optional preview image); the CLI shows a progress bar. Closing the client cancels enrolment.
+- Strobe liveness check: the face must brighten when the camera's IR emitter fires (lit vs. unlit frame), which rejects phone/monitor screens and unlit replays. `security.require_liveness` (default on) refuses cameras that do not strobe.
+- Pose-diversity sampling during enrolment (samples must differ in head pose).
+- PAM messages: "Looking for your face…" and the result, shown on login/lock screens and in sudo (`core.show_messages`). Users without an enrolled face see nothing.
+- `facegate emitter-configure`: automatic search for the IR emitter control on unknown cameras; saves `/etc/facegate/emitters/<vendor>-<product>.toml`.
+- Built-in hardware database: verified emitter settings apply automatically, without a config file.
+- Arch Linux `PKGBUILD` (`just package`), desktop entry, polkit policy, and a tag-triggered release workflow with SLSA build-provenance attestations.
 - IR emitter support: UVC extension-unit discovery from USB descriptors, `facegate emitter-probe`, configs in `/etc/facegate/emitters/` applied before every capture.
 - IR camera detection by capture format (GREY) instead of name.
 - `facegate-pam` script to enable/disable Facegate per PAM service (kde, plasmalogin, sddm, sudo, …).
@@ -21,6 +30,14 @@ tracked separately in [docs/REVISION_HISTORY.md](docs/REVISION_HISTORY.md).
 ### Changed
 - **Breaking:** MSRV raised to 1.88 (needed for the patched `time` crate, RUSTSEC-2026-0009).
 - Default recognition threshold 0.55 → 0.5 (SFace cosine similarity).
+- Version 0.2.0.
+- Faster attempts: two-stage detection at 320 px with face tracking between frames, cached camera choice, `camera.warmup_frames` default 5 → 0.
+- Emitter configs match cameras by USB id (`usb_id`), so they survive `/dev/videoN` renumbering; `device` is now optional.
+- IPC message limit 64 KiB → 256 KiB (preview images).
+
+### Security
+- `facegate-pam` rejects service names that are not plain file names (it is now reachable through `pkexec`).
+- GUI toolkit font licences (OFL-1.1, Ubuntu Font Licence) allowed for that crate only in `deny.toml`.
 - Daemon logs no longer contain ANSI colour codes in journald.
 
 ## [0.1.0] - 2026-12-08

@@ -35,6 +35,17 @@ impl GrayFrame {
         top * (1.0 - fy) + bottom * fy
     }
 
+    /// Copy a rectangle; parts outside the frame are filled with 0.
+    pub fn crop(&self, x: isize, y: isize, width: usize, height: usize) -> GrayFrame {
+        let mut data = Vec::with_capacity(width * height);
+        for yy in 0..height as isize {
+            for xx in 0..width as isize {
+                data.push(self.get(x + xx, y + yy));
+            }
+        }
+        GrayFrame { width, height, data }
+    }
+
     /// Mean brightness (0-255).
     pub fn mean(&self) -> f32 {
         self.data.iter().map(|&b| u64::from(b)).sum::<u64>() as f32 / self.data.len() as f32
@@ -53,5 +64,7 @@ mod tests {
         assert_eq!(f.get(-1, 0), 0);
         assert!((f.sample(0.5, 0.5) - 100.0).abs() < 1e-4);
         assert!((f.mean() - 100.0).abs() < 1e-4);
+        let c = f.crop(1, 0, 2, 2);
+        assert_eq!(c.data, vec![100, 0, 200, 0]);
     }
 }

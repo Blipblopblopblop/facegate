@@ -12,9 +12,9 @@ use tract_onnx::prelude::*;
 
 use crate::Error;
 
-/// Side of the square network input. The 2023mar model's first layers are
-/// built for 640×640, so smaller inputs are rejected.
-pub const DEFAULT_INPUT: usize = 640;
+/// Side of the square network input. 320 is ~4× faster than 640; accuracy is
+/// recovered by the two-stage search in [`crate::Pipeline::locate`].
+pub const DEFAULT_INPUT: usize = 320;
 const STRIDES: [usize; 3] = [8, 16, 32];
 
 /// A detected face in frame coordinates.
@@ -76,6 +76,7 @@ impl YuNet {
         }
         let plan = tract_onnx::onnx()
             .model_for_path(path)
+            .map(forget_shapes)
             .and_then(|m| m.with_input_fact(0, f32::fact([1, 3, input, input]).into()))
             .and_then(|m| m.into_optimized())
             .and_then(|m| m.into_runnable())
@@ -151,6 +152,24 @@ impl YuNet {
         }
         Ok(nms(faces, self.nms_threshold))
     }
+}
+
+/// Drop every intermediate shape the file declares. YuNet's ONNX file carries
+/// 640×640 shape annotations; the network itself is fully convolutional, so
+/// without them tract can re-derive shapes for other input sizes.
+fn forget_shapes(mut model: InferenceModel) -> InferenceModel {
+    let outlets: Vec<OutletId> = model
+        .nodes()
+        .iter()
+        .flat_map(|n| (0..n.outputs.len()).map(move |i| OutletId::new(n.id, i)))
+        .collect();
+    for o in outlets {
+        if let Ok(fact) = model.outlet_fact(o) {
+            let dt = fact.datum_type;
+            let _ = model.set_outlet_fact(o, InferenceFact { datum_type: dt, ..InferenceFact::default() });
+        }
+    }
+    model
 }
 
 /// Greedy non-maximum suppression.

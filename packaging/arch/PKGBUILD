@@ -1,0 +1,69 @@
+# Maintainer: Facegate contributors <https://github.com/Blipblopblopblop/facegate>
+#
+# Release build:  makepkg -si
+# Local build:    FACEGATE_LOCAL=/path/to/checkout makepkg -si   (builds the committed HEAD of that checkout)
+pkgname=facegate
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Face unlock for Linux (Windows Hello style) using IR cameras: PAM module, daemon and setup app"
+arch=('x86_64' 'aarch64')
+url="https://github.com/Blipblopblopblop/facegate"
+license=('Apache-2.0 OR MIT' 'MIT' 'Apache-2.0')
+depends=('gcc-libs' 'glibc' 'pam' 'polkit' 'systemd' 'libglvnd' 'libxkbcommon' 'wayland')
+makedepends=('cargo' 'clang' 'git')
+optdepends=('libx11: setup app on X11 sessions')
+backup=('etc/facegate/facegate.toml')
+install=facegate.install
+options=('!lto' '!debug')
+
+_models=https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models
+if [[ -n ${FACEGATE_LOCAL:-} ]]; then
+  _branch=$(git -C "$FACEGATE_LOCAL" branch --show-current)
+  _repo="$pkgname::git+file://$FACEGATE_LOCAL#branch=$_branch"
+else
+  _repo="$pkgname::git+$url.git#tag=v$pkgver"
+fi
+source=("$_repo"
+        "$_models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
+        "$_models/face_recognition_sface/face_recognition_sface_2021dec.onnx")
+sha256sums=('SKIP'
+            '8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4'
+            '0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79')
+
+prepare() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo test --frozen --release --workspace
+}
+
+package() {
+  cd "$pkgname"
+  install -Dm755 target/release/facegated "$pkgdir/usr/bin/facegated"
+  install -Dm755 target/release/facegate "$pkgdir/usr/bin/facegate"
+  install -Dm755 target/release/facegate-settings "$pkgdir/usr/bin/facegate-settings"
+  install -Dm644 target/release/libpam_facegate.so "$pkgdir/usr/lib/security/pam_facegate.so"
+  install -Dm755 packaging/pam/facegate-pam.sh "$pkgdir/usr/bin/facegate-pam"
+  install -Dm644 packaging/systemd/facegated.service "$pkgdir/usr/lib/systemd/system/facegated.service"
+  install -Dm644 packaging/config/facegate.toml "$pkgdir/etc/facegate/facegate.toml"
+  install -dm755 "$pkgdir/etc/facegate/emitters"
+  install -Dm644 packaging/polkit/io.github.blipblopblopblop.facegate.policy \
+    "$pkgdir/usr/share/polkit-1/actions/io.github.blipblopblopblop.facegate.policy"
+  install -Dm644 packaging/desktop/io.github.blipblopblopblop.facegate.settings.desktop \
+    "$pkgdir/usr/share/applications/io.github.blipblopblopblop.facegate.settings.desktop"
+  install -Dm644 -t "$pkgdir/usr/share/facegate/models" \
+    "$srcdir/face_detection_yunet_2023mar.onnx" "$srcdir/face_recognition_sface_2021dec.onnx"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE-APACHE LICENSE-MIT
+  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md CHANGELOG.md
+}

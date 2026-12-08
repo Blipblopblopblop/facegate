@@ -18,6 +18,12 @@ CREATED='# facegate: override of vendor file, safe to delete'
 
 usage() { echo "usage: $0 enable|disable <service> | status" >&2; exit 2; }
 need_root() { [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }; }
+# Service names are plain file names in /etc/pam.d (no paths, no hidden files).
+valid() {
+    case "$1" in
+        ''|.*|*[!A-Za-z0-9._-]*) echo "invalid PAM service name: '$1'" >&2; exit 2 ;;
+    esac
+}
 
 enable() {
     svc=$1; etc=/etc/pam.d/$svc; vendor=/usr/lib/pam.d/$svc
@@ -54,8 +60,8 @@ status() {
 }
 
 case "${1:-}" in
-    enable) [ $# -eq 2 ] || usage; need_root; enable "$2" ;;
-    disable) [ $# -eq 2 ] || usage; need_root; disable "$2" ;;
+    enable) [ $# -eq 2 ] || usage; valid "$2"; need_root; enable "$2" ;;
+    disable) [ $# -eq 2 ] || usage; valid "$2"; need_root; disable "$2" ;;
     status) status ;;
     *) usage ;;
 esac

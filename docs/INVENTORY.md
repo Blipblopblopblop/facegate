@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-INV-001 | 1.1 | Approved | @Blipblopblopblop | 2026-12-08 |
+| FG-INV-001 | 1.2 | Approved | @Blipblopblopblop | 2026-12-09 |
 
 A controlled list of everything Facegate is made of, installs, stores and
 depends on. Update this document in the same pull request as any change to
@@ -12,14 +12,15 @@ these items.
 
 | ID | Component | Path | Artifact | Version | Status |
 |---|---|---|---|---|---|
-| C-01 | facegate-core | `crates/facegate-core` | library | 0.1.0 | Implemented |
-| C-02 | facegate-camera | `crates/facegate-camera` | library | 0.1.0 | Discovery by capture format; V4L2 capture (GREY, YUYV) |
-| C-03 | facegate-emitter | `crates/facegate-emitter` | library | 0.1.0 | XU descriptor parsing, probe, apply; automatic sweep pending |
-| C-04 | facegate-vision | `crates/facegate-vision` | library | 0.1.0 | YuNet detection, alignment, SFace embedding (tract) |
-| C-05 | facegated | `crates/facegated` | `facegated` binary | 0.1.0 | Authentication, enrolment, lockout; liveness pending (M4) |
-| C-06 | pam-facegate | `crates/pam-facegate` | `pam_facegate.so` | 0.1.0 | Implemented |
-| C-07 | facegate-cli | `crates/facegate-cli` | `facegate` binary | 0.1.0 | enroll, test, list, remove, devices, emitter-probe, doctor |
-| C-08 | facegate-pam | `packaging/pam/facegate-pam.sh` | `facegate-pam` script | 0.1.0 | Enable/disable per PAM service |
+| C-01 | facegate-core | `crates/facegate-core` | library | 0.2.0 | Implemented |
+| C-02 | facegate-camera | `crates/facegate-camera` | library | 0.2.0 | Discovery by capture format; V4L2 capture (GREY, YUYV) |
+| C-03 | facegate-emitter | `crates/facegate-emitter` | library | 0.2.0 | XU descriptor parsing, probe, apply, automatic discovery sweep, built-in hardware database |
+| C-04 | facegate-vision | `crates/facegate-vision` | library | 0.2.0 | YuNet detection, alignment, SFace embedding (tract) |
+| C-05 | facegated | `crates/facegated` | `facegated` binary | 0.2.0 | Authentication, guided enrolment with progress, strobe liveness, polkit self-enrolment, lockout |
+| C-06 | pam-facegate | `crates/pam-facegate` | `pam_facegate.so` | 0.2.0 | Implemented |
+| C-07 | facegate-cli | `crates/facegate-cli` | `facegate` binary | 0.2.0 | enroll, test, list, remove, devices, emitter-probe, emitter-configure, doctor |
+| C-08 | facegate-pam | `packaging/pam/facegate-pam.sh` | `facegate-pam` script | 0.2.0 | Enable/disable per PAM service |
+| C-09 | facegate-settings | `crates/facegate-settings` | `facegate-settings` binary ("Face Unlock") | 0.2.0 | Enrolment with live preview, test, face list, PAM switches |
 
 ## 2. Installed files
 
@@ -32,8 +33,11 @@ these items.
 | F-05 | `/etc/facegate/facegate.toml` | `packaging/config/` | 0644 |
 | F-06 | `/usr/share/facegate/models/*.onnx` | `packaging/models/fetch-models.sh` | 0644 |
 | F-07 | `/usr/bin/facegate-pam` | C-08 | 0755 |
-| F-08 | `/etc/facegate/emitters/*.toml` | `facegate emitter-probe` + admin | 0644 |
+| F-08 | `/etc/facegate/emitters/*.toml` | `facegate emitter-configure` or admin | 0644 |
 | F-09 | `/etc/pam.d/<service>` (line or override added by `facegate-pam`) | C-08 | 0644 |
+| F-10 | `/usr/bin/facegate-settings` | C-09 | 0755 |
+| F-11 | `/usr/share/polkit-1/actions/io.github.blipblopblopblop.facegate.policy` | `packaging/polkit/` | 0644 |
+| F-12 | `/usr/share/applications/io.github.blipblopblopblop.facegate.settings.desktop` | `packaging/desktop/` | 0644 |
 
 ## 3. Configuration items
 
@@ -62,6 +66,9 @@ shipped example file parses.
 | `tracing`, `tracing-subscriber` | Logging | MIT |
 | `tract-onnx` | Pure-Rust ONNX inference (ADR-0005) | MIT OR Apache-2.0 |
 | `v4l` | V4L2 capture (build needs libclang) | MIT |
+| `zbus` | polkit `CheckAuthorization` over the system bus (daemon) | MIT |
+| `base64` | Preview images in IPC | MIT OR Apache-2.0 |
+| `eframe` / `egui` | Settings app GUI (bundles fonts under OFL-1.1 and the Ubuntu Font Licence) | MIT OR Apache-2.0 |
 
 System libraries: `libpam` (link-time, PAM module only) and glibc or musl.
 The complete transitive list is checked by `cargo deny check` in CI against
@@ -93,7 +100,9 @@ started with `PrivateNetwork=yes`.
 | Dependency policy | `deny.toml` |
 | Toolchain and style | `rust-toolchain.toml`, `rustfmt.toml`, `.editorconfig` |
 | Task runner | `justfile` |
-| Hardware database | `hardware/devices.toml` |
+| Hardware database (compiled into `facegate-emitter`) | `hardware/devices.toml` |
+| Release (tag → build, provenance attestation, GitHub release) | `.github/workflows/release.yml` |
+| Arch package | `packaging/arch/PKGBUILD`, `packaging/arch/facegate.install` |
 
 ## 9. Documentation
 

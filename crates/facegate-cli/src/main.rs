@@ -38,6 +38,15 @@ enum Command {
         /// TOML file with device, unit, selector and control.
         file: PathBuf,
     },
+    /// Find the control that switches the IR emitter on and save it (run with sudo, in front of the camera).
+    EmitterConfigure {
+        /// Video node; default: the first IR camera.
+        #[arg(long)]
+        device: Option<PathBuf>,
+        /// Directory to save the configuration in.
+        #[arg(long, default_value = "/etc/facegate/emitters")]
+        out: PathBuf,
+    },
     /// Show the IR emitter (UVC extension unit) controls of a camera.
     EmitterProbe {
         /// Video node, e.g. /dev/video2.
@@ -45,7 +54,7 @@ enum Command {
     },
     /// Check cameras, configuration, daemon and PAM module installation.
     Doctor,
-    /// Enrol a new face (run with sudo). Defaults to the user who ran sudo.
+    /// Enrol a new face. Asks for your password (polkit) unless run with sudo.
     Enroll {
         #[arg(long)]
         user: Option<String>,
@@ -88,18 +97,115 @@ fn request(req: &Request, timeout: Duration) -> anyhow::Result<Response> {
 }
 
 fn enroll(user: Option<String>, label: String) -> anyhow::Result<()> {
+    use std::io::Write as _;
     let user = target_user(user)?;
-    println!(
-        "Enrolling {user}: look at the camera and slowly move your head a little (left, right, up, down)..."
-    );
-    match request(&Request::Enroll { user: user.clone(), label }, Duration::from_secs(30))? {
+    println!("Enrolling {user}. Look at the camera; when asked, slowly move your head in a small circle.");
+    let req = Request::Enroll { user: user.clone(), label, preview: false };
+    // Long per-message timeout: polkit may be waiting for the password.
+    let r = ipc::call_stream(Path::new(ipc::DEFAULT_SOCKET), &req, Duration::from_secs(120), |p| {
+        if let Response::Progress { done, needed, hint, .. } = p {
+            let bar: String = (0..*needed).map(|i| if i < *done { '#' } else { '.' }).collect();
+            print!("\r[{bar}] {hint:<45}");
+            let _ = std::io::stdout().flush();
+        }
+        true
+    })
+    .context("cannot reach facegated (is it running? `systemctl status facegated`)")?;
+    println!();
+    match r {
         Response::Enrolled { id, samples } => {
             println!("Enrolled face #{id} for {user} ({samples} samples).");
             Ok(())
         }
-        Response::Unavailable { reason } => anyhow::bail!("{reason}"),
+        Response::Unavailable { reason } | Response::Error { reason } | Response::Denied { reason } => {
+            anyhow::bail!("{reason}")
+        }
         other => anyhow::bail!("unexpected reply: {other:?}"),
     }
+}
+
+/// Brightness of the brightest of `n` frames (central half of the image).
+fn scene_brightness(device: &Path, n: usize) -> std::io::Result<f32> {
+    let mut cam = facegate_camera::capture::Camera::open(device)?;
+    let mut best = 0f32;
+    for _ in 0..n {
+        let f = cam.frame()?;
+        let c = f.crop((f.width / 4) as isize, (f.height / 4) as isize, f.width / 2, f.height / 2);
+        best = best.max(c.mean());
+    }
+    Ok(best)
+}
+
+fn emitter_configure(device: Option<PathBuf>, out: &Path) -> anyhow::Result<()> {
+    let cam = match device {
+        Some(d) => facegate_camera::list_system()?
+            .into_iter()
+            .find(|c| c.device == d)
+            .with_context(|| format!("{} is not a capture device", d.display()))?,
+        None => facegate_camera::find_ir()?.context("no IR camera found (see `facegate devices`)")?,
+    };
+    println!(
+        "Camera {} ({}) {}",
+        cam.device.display(),
+        cam.usb_id.as_deref().unwrap_or("no USB id"),
+        cam.name
+    );
+    let node = cam.device.file_name().context("bad device path")?;
+    let units =
+        facegate_emitter::descriptor::for_video_node(&Path::new(facegate_camera::SYSFS_V4L).join(node))?;
+    let dev = facegate_emitter::open(&cam.device)?;
+    let controls = facegate_emitter::probe::probe(&dev, &units);
+    let n: usize = controls.iter().map(|c| facegate_emitter::discover::candidates(c).len()).sum();
+    println!(
+        "{} controls, {n} candidate values. Sit in front of the camera; this takes about {} s.",
+        controls.len(),
+        n + 2
+    );
+    let outcome = facegate_emitter::discover::discover(
+        &dev,
+        &controls,
+        || scene_brightness(&cam.device, 12),
+        |t| {
+            println!(
+                "  unit {} selector {} {:?} -> brightness {:.0}",
+                t.unit, t.selector, t.control, t.brightness
+            )
+        },
+    )?;
+    println!("Baseline brightness {:.0}", outcome.baseline);
+    let Some(found) = outcome.found() else {
+        anyhow::bail!(
+            "no control made the image clearly brighter. The emitter may already be on (check `facegate test`), \
+             or it needs a multi-byte value; please open a hardware report."
+        );
+    };
+    let cfg = EmitterConfig {
+        usb_id: cam.usb_id.clone(),
+        device: Some(cam.device.clone()),
+        unit: found.unit,
+        selector: found.selector,
+        control: found.control.clone(),
+    };
+    cfg.apply_to(&cam.device)?;
+    std::fs::create_dir_all(out)?;
+    let name = cam.usb_id.as_deref().unwrap_or("camera").replace(':', "-");
+    let path = out.join(format!("{name}.toml"));
+    let text = format!(
+        "# {} - found by `facegate emitter-configure` (brightness {:.0} -> {:.0})\n{}",
+        cam.name,
+        outcome.baseline,
+        found.brightness,
+        toml::to_string(&cfg)?
+    );
+    std::fs::write(&path, text).with_context(|| format!("writing {} (run with sudo)", path.display()))?;
+    println!(
+        "Emitter on: unit {} selector {} {:?}. Saved to {}",
+        cfg.unit,
+        cfg.selector,
+        cfg.control,
+        path.display()
+    );
+    Ok(())
 }
 
 fn test(user: Option<String>) -> anyhow::Result<()> {
@@ -194,8 +300,19 @@ fn check_config(path: &Path) -> anyhow::Result<()> {
 fn emitter_apply(file: &Path) -> anyhow::Result<()> {
     let text = std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
     let cfg: EmitterConfig = toml::from_str(&text)?;
-    cfg.apply()?;
-    println!("Emitter control written to {}", cfg.device.display());
+    let device = match (&cfg.device, &cfg.usb_id) {
+        (Some(d), _) => d.clone(),
+        (None, Some(id)) => {
+            facegate_camera::list_system()?
+                .into_iter()
+                .find(|c| c.usb_id.as_deref() == Some(id.as_str()) && c.kind == SensorKind::Infrared)
+                .with_context(|| format!("no IR camera with USB id {id}"))?
+                .device
+        }
+        (None, None) => anyhow::bail!("config needs `device` or `usb_id`"),
+    };
+    cfg.apply_to(&device)?;
+    println!("Emitter control written to {}", device.display());
     Ok(())
 }
 
@@ -274,6 +391,7 @@ fn main() -> ExitCode {
         Command::CheckConfig { path } => check_config(&path),
         Command::EmitterApply { file } => emitter_apply(&file),
         Command::EmitterProbe { device } => emitter_probe(&device),
+        Command::EmitterConfigure { device, out } => emitter_configure(device, &out),
         Command::Doctor => {
             return if doctor() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
         }

@@ -1,7 +1,7 @@
 //! The authentication engine: owns the models, the camera and the lockout state.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -9,25 +9,38 @@ use facegate_camera::SensorKind;
 use facegate_camera::capture::Camera;
 use facegate_core::config::{CameraPolicy, Config};
 use facegate_core::embedding::{Embedding, best_match};
-use facegate_core::ipc::{FaceInfo, Response};
+use facegate_core::frame::GrayFrame;
+use facegate_core::ipc::{FaceInfo, Preview, Response};
 use facegate_core::store::{self, FaceTemplate, UserStore};
 use facegate_emitter::EmitterConfig;
-use facegate_vision::{MODEL_ID, Pipeline};
+use facegate_vision::liveness::{self, StrobeEvidence, StrobePolicy};
+use facegate_vision::{Detection, FaceSample, MODEL_ID, Pipeline};
 use tracing::{debug, info, warn};
 
-/// Mean brightness below which a frame counts as "dark" (shutter closed, emitter off).
+/// Mean brightness below which a frame counts as unlit (emitter off-phase or shutter closed).
 const DARK_FRAME: f32 = 12.0;
 /// Embeddings stored per enrolled face.
 const ENROLL_SAMPLES: usize = 8;
-/// Use every Nth lit frame during enrolment, so samples span ~3 s of small head movements.
-const ENROLL_EVERY: usize = 6;
 /// Time allowed for enrolment.
-const ENROLL_TIMEOUT: Duration = Duration::from_secs(15);
+const ENROLL_TIMEOUT: Duration = Duration::from_secs(25);
+/// Minimum pose difference between enrolment samples (see [`pose`]).
+const ENROLL_POSE_STEP: f32 = 0.05;
+/// Lit frames without a single unlit frame before we conclude the emitter does not strobe.
+const STROBE_GRACE_FRAMES: usize = 6;
+/// Side of the enrolment preview image.
+const PREVIEW_SIZE: usize = 128;
 
 #[derive(Debug, Default)]
 struct Lockout {
     failures: u32,
     until: Option<Instant>,
+}
+
+/// The camera chosen for capture, cached between attempts.
+#[derive(Debug, Clone)]
+struct Choice {
+    device: PathBuf,
+    usb_id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -36,36 +49,129 @@ pub struct Engine {
     pub state_dir: PathBuf,
     pipeline: Result<Pipeline, String>,
     /// Serialises camera use: one attempt at a time.
-    camera: Mutex<()>,
+    camera: Mutex<Option<Choice>>,
     lockouts: Mutex<HashMap<String, Lockout>>,
+    strobe: StrobePolicy,
 }
 
 /// Outcome of scanning frames for a matching face.
+#[derive(Debug)]
 enum Scan {
     Matched(f32),
     NoMatch(f32),
+    Spoof,
+    NoStrobe,
     NoFace,
     Dark,
+}
+
+/// One lit frame and what was found in it.
+struct Observation {
+    frame: GrayFrame,
+    sample: Option<FaceSample>,
+    /// Emitter response, when the previous frame was the unlit phase.
+    evidence: Option<StrobeEvidence>,
+}
+
+/// A streaming camera plus the per-attempt state.
+struct Session<'a> {
+    cam: Camera,
+    pipeline: &'a Pipeline,
+    prev: Option<GrayFrame>,
+    hint: Option<Detection>,
+    lit_frames: usize,
+    unlit_frames: usize,
+}
+
+impl Session<'_> {
+    /// Next lit frame (`None` for unlit frames, which are kept for strobe comparison).
+    fn next(&mut self) -> Result<Option<Observation>, Response> {
+        let frame =
+            self.cam.frame().map_err(|e| Response::Unavailable { reason: format!("capture: {e}") })?;
+        if frame.mean() < DARK_FRAME {
+            self.unlit_frames += 1;
+            self.prev = Some(frame);
+            return Ok(None);
+        }
+        self.lit_frames += 1;
+        let err = |e: facegate_vision::Error| Response::Unavailable { reason: e.to_string() };
+        let face = self.pipeline.locate(&frame, self.hint.as_ref()).map_err(err)?;
+        // Lost the tracked face: retry with a full search before giving up on this frame.
+        let face = match face {
+            None if self.hint.is_some() => self.pipeline.locate(&frame, None).map_err(err)?,
+            f => f,
+        };
+        self.hint = face;
+        let sample = match face {
+            Some(f) => self.pipeline.embed(&frame, f).map_err(err)?,
+            None => None,
+        };
+        let evidence = match (&sample, &self.prev) {
+            (Some(s), Some(prev)) if prev.mean() < DARK_FRAME => {
+                liveness::strobe_evidence(&frame, prev, &s.detection)
+            }
+            _ => None,
+        };
+        self.prev = Some(frame.clone());
+        Ok(Some(Observation { frame, sample, evidence }))
+    }
+
+    /// Whether the emitter has been seen strobing (or is presumed absent).
+    fn strobes(&self) -> bool {
+        self.unlit_frames > 0
+    }
+}
+
+/// Head pose proxy from the five landmarks: (yaw, pitch), both relative to the eye distance.
+fn pose(d: &Detection) -> (f32, f32) {
+    let [re, le, nose, _, _] = d.landmarks;
+    let mid = ((re.0 + le.0) / 2.0, (re.1 + le.1) / 2.0);
+    let eye = ((re.0 - le.0).powi(2) + (re.1 - le.1).powi(2)).sqrt().max(1.0);
+    ((nose.0 - mid.0) / eye, (nose.1 - mid.1) / eye)
+}
+
+/// Square, mirrored preview around the face (or the frame centre).
+fn preview(frame: &GrayFrame, face: Option<&Detection>) -> Preview {
+    let (cx, cy, side) = match face {
+        Some(f) => (f.x + f.width / 2.0, f.y + f.height / 2.0, f.width.max(f.height) * 1.8),
+        None => (frame.width as f32 / 2.0, frame.height as f32 / 2.0, frame.height as f32),
+    };
+    let scale = side / PREVIEW_SIZE as f32;
+    let mut px = Vec::with_capacity(PREVIEW_SIZE * PREVIEW_SIZE);
+    for y in 0..PREVIEW_SIZE {
+        for x in 0..PREVIEW_SIZE {
+            // Mirror horizontally so moving left moves the picture left, like a mirror.
+            let sx = cx + ((PREVIEW_SIZE - 1 - x) as f32 - PREVIEW_SIZE as f32 / 2.0) * scale;
+            let sy = cy + (y as f32 - PREVIEW_SIZE as f32 / 2.0) * scale;
+            px.push(frame.sample(sx, sy).clamp(0.0, 255.0) as u8);
+        }
+    }
+    Preview::encode(PREVIEW_SIZE as u32, PREVIEW_SIZE as u32, &px)
 }
 
 impl Engine {
     pub fn new(config: Config, state_dir: PathBuf) -> Self {
         let t = Instant::now();
         let pipeline = Pipeline::load(&config.recognition.model_dir).map_err(|e| e.to_string());
-        if config.security.require_liveness {
-            warn!(
-                "security.require_liveness is set but liveness detection is not implemented yet (M4); see docs/SECURITY_MODEL.md"
-            );
-        }
         match &pipeline {
             Ok(_) => info!(elapsed = ?t.elapsed(), "models loaded"),
             Err(e) => warn!(error = %e, "models unavailable; face authentication disabled"),
+        }
+        if !config.security.require_liveness {
+            warn!("security.require_liveness = false: faces are accepted without the strobe liveness check");
         }
         Self::with_pipeline(config, state_dir, pipeline)
     }
 
     pub fn with_pipeline(config: Config, state_dir: PathBuf, pipeline: Result<Pipeline, String>) -> Self {
-        Self { config, state_dir, pipeline, camera: Mutex::new(()), lockouts: Mutex::new(HashMap::new()) }
+        Self {
+            config,
+            state_dir,
+            pipeline,
+            camera: Mutex::new(None),
+            lockouts: Mutex::new(HashMap::new()),
+            strobe: StrobePolicy::default(),
+        }
     }
 
     fn pipeline(&self) -> Result<&Pipeline, Response> {
@@ -74,77 +180,92 @@ impl Engine {
             .map_err(|e| Response::Unavailable { reason: format!("models unavailable: {e}") })
     }
 
-    /// Choose the capture device according to the configuration.
-    fn device(&self) -> Result<PathBuf, Response> {
-        if let Some(d) = &self.config.camera.device {
-            return Ok(d.clone());
+    /// Choose the capture device according to the configuration, reusing the cached choice.
+    fn choose(&self, cached: &mut Option<Choice>) -> Result<Choice, Response> {
+        if let Some(c) = cached.as_ref().filter(|c| c.device.exists()) {
+            return Ok(c.clone());
         }
         let cams = facegate_camera::list_system()
             .map_err(|e| Response::Unavailable { reason: format!("listing cameras: {e}") })?;
-        let pick = |kind| cams.iter().find(|c| c.kind == kind).map(|c| c.device.clone());
-        pick(SensorKind::Infrared)
-            .or_else(|| {
-                (self.config.camera.policy == CameraPolicy::AllowRgb).then(|| pick(SensorKind::Rgb)).flatten()
-            })
-            .ok_or_else(|| Response::Unavailable {
-                reason: "no suitable camera (IR required by policy)".into(),
-            })
+        let choice = if let Some(d) = &self.config.camera.device {
+            let usb_id = cams.iter().find(|c| &c.device == d).and_then(|c| c.usb_id.clone());
+            Choice { device: d.clone(), usb_id }
+        } else {
+            let pick = |kind| cams.iter().find(|c| c.kind == kind);
+            let cam = pick(SensorKind::Infrared)
+                .or_else(|| {
+                    (self.config.camera.policy == CameraPolicy::AllowRgb)
+                        .then(|| pick(SensorKind::Rgb))
+                        .flatten()
+                })
+                .ok_or_else(|| Response::Unavailable {
+                    reason: "no suitable camera (IR required by policy)".into(),
+                })?;
+            Choice { device: cam.device.clone(), usb_id: cam.usb_id.clone() }
+        };
+        info!(device = %choice.device.display(), usb_id = ?choice.usb_id, "camera selected");
+        *cached = Some(choice.clone());
+        Ok(choice)
     }
 
-    /// Apply every emitter configuration for `device` found in `emitter_dir`.
-    fn apply_emitters(&self, device: &Path) {
-        if !self.config.camera.enable_emitter {
-            return;
-        }
-        let Ok(entries) = std::fs::read_dir(&self.config.camera.emitter_dir) else { return };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_none_or(|e| e != "toml") {
-                continue;
-            }
-            let cfg = std::fs::read_to_string(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|t| toml::from_str::<EmitterConfig>(&t).map_err(|e| e.to_string()));
-            match cfg {
-                Ok(c) if c.device == device => match c.apply() {
-                    Ok(()) => debug!(config = %path.display(), "emitter applied"),
-                    Err(e) => warn!(config = %path.display(), error = %e, "emitter apply failed"),
-                },
-                Ok(_) => {}
-                Err(e) => warn!(config = %path.display(), error = %e, "bad emitter config"),
+    /// Emitter configurations for a camera: local files first, else the built-in database.
+    fn emitter_configs(&self, choice: &Choice) -> Vec<EmitterConfig> {
+        let mut found = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&self.config.camera.emitter_dir) {
+            for path in
+                entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "toml"))
+            {
+                match std::fs::read_to_string(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| toml::from_str::<EmitterConfig>(&t).map_err(|e| e.to_string()))
+                {
+                    Ok(c) if c.matches(&choice.device, choice.usb_id.as_deref()) => found.push(c),
+                    Ok(_) => {}
+                    Err(e) => warn!(config = %path.display(), error = %e, "bad emitter config"),
+                }
             }
         }
+        if found.is_empty()
+            && let Some(c) = choice.usb_id.as_deref().and_then(facegate_emitter::database::emitter_for)
+        {
+            debug!("using emitter control from the hardware database");
+            found.push(c);
+        }
+        found
     }
 
-    fn open_camera(&self) -> Result<Camera, Response> {
-        let device = self.device()?;
-        self.apply_emitters(&device);
-        let mut cam = Camera::open(&device)
-            .map_err(|e| Response::Unavailable { reason: format!("{}: {e}", device.display()) })?;
+    fn open_session<'a>(&self, pipeline: &'a Pipeline, choice: &Choice) -> Result<Session<'a>, Response> {
+        if self.config.camera.enable_emitter {
+            for c in self.emitter_configs(choice) {
+                if let Err(e) = c.apply_to(&choice.device) {
+                    warn!(error = %e, "emitter apply failed");
+                }
+            }
+        }
+        let mut cam = Camera::open(&choice.device)
+            .map_err(|e| Response::Unavailable { reason: format!("{}: {e}", choice.device.display()) })?;
         for _ in 0..self.config.camera.warmup_frames {
             cam.frame().map_err(|e| Response::Unavailable { reason: format!("capture: {e}") })?;
         }
-        Ok(cam)
+        Ok(Session { cam, pipeline, prev: None, hint: None, lit_frames: 0, unlit_frames: 0 })
     }
 
     fn scan(
         &self,
-        pipeline: &Pipeline,
+        session: &mut Session<'_>,
         templates: &[Embedding],
         deadline: Instant,
     ) -> Result<Scan, Response> {
-        let mut cam = self.open_camera()?;
         let rec = &self.config.recognition;
-        let (mut streak, mut best, mut saw_face, mut lit) = (0u32, f32::MIN, false, false);
+        let need_live = self.config.security.require_liveness;
+        let (mut streak, mut best, mut saw_face) = (0u32, f32::MIN, false);
+        let (mut live, mut spoof, mut matched_not_live) = (0u32, 0u32, false);
         while Instant::now() < deadline {
-            let frame = cam.frame().map_err(|e| Response::Unavailable { reason: format!("capture: {e}") })?;
-            if frame.mean() < DARK_FRAME {
-                continue;
+            let Some(obs) = session.next()? else { continue };
+            if need_live && !session.strobes() && session.lit_frames >= STROBE_GRACE_FRAMES {
+                return Ok(Scan::NoStrobe);
             }
-            lit = true;
-            let sample =
-                pipeline.process(&frame).map_err(|e| Response::Unavailable { reason: e.to_string() })?;
-            let Some(sample) = sample else {
+            let Some(sample) = obs.sample else {
                 streak = 0;
                 continue;
             };
@@ -153,19 +274,34 @@ impl Engine {
                 .map_err(|e| Response::Unavailable { reason: e.to_string() })?
                 .map_or(f32::MIN, |m| m.similarity);
             best = best.max(sim);
-            debug!(similarity = sim, score = sample.detection.score, "frame");
-            if sim >= rec.threshold {
-                streak += 1;
-                if streak >= rec.required_matches {
+            if let Some(ev) = obs.evidence {
+                if ev.is_live(&self.strobe) {
+                    live += 1;
+                } else {
+                    spoof += 1;
+                }
+            }
+            debug!(similarity = sim, evidence = ?obs.evidence, mean = obs.frame.mean(), "frame");
+            if sim < rec.threshold {
+                streak = 0;
+                continue;
+            }
+            streak += 1;
+            if streak >= rec.required_matches {
+                if !need_live || (live > 0 && live >= spoof) {
                     return Ok(Scan::Matched(sim));
                 }
-            } else {
-                streak = 0;
+                matched_not_live = true;
+                if spoof >= 3 && live == 0 {
+                    return Ok(Scan::Spoof);
+                }
             }
         }
-        Ok(if saw_face {
+        Ok(if matched_not_live {
+            Scan::Spoof
+        } else if saw_face {
             Scan::NoMatch(best)
-        } else if lit {
+        } else if session.lit_frames > 0 {
             Scan::NoFace
         } else {
             Scan::Dark
@@ -201,6 +337,7 @@ impl Engine {
     }
 
     pub fn authenticate(&self, user: &str, service: &str) -> Response {
+        let started = Instant::now();
         if !self.config.core.enabled {
             return Response::Unavailable { reason: "face authentication is disabled".into() };
         }
@@ -228,9 +365,13 @@ impl Engine {
             Ok(p) => p,
             Err(r) => return r,
         };
-        let _camera = self.camera.lock().unwrap_or_else(|e| e.into_inner());
-        let deadline = Instant::now() + Duration::from_secs(u64::from(self.config.core.timeout_secs));
-        let response = match self.scan(pipeline, &templates, deadline) {
+        let mut camera = self.camera.lock().unwrap_or_else(|e| e.into_inner());
+        let deadline = started + Duration::from_secs(u64::from(self.config.core.timeout_secs));
+        let scan = self.choose(&mut camera).and_then(|choice| {
+            let mut session = self.open_session(pipeline, &choice)?;
+            self.scan(&mut session, &templates, deadline)
+        });
+        let response = match scan {
             Ok(Scan::Matched(similarity)) => {
                 self.record(user, true);
                 Response::Success { similarity }
@@ -239,17 +380,36 @@ impl Engine {
                 self.record(user, false);
                 Response::Failure { reason: format!("face not recognised (best similarity {best:.2})") }
             }
+            Ok(Scan::Spoof) => {
+                self.record(user, false);
+                Response::Failure {
+                    reason: "liveness check failed: face not lit by the camera's IR emitter".into(),
+                }
+            }
+            Ok(Scan::NoStrobe) => Response::Unavailable {
+                reason: "this camera does not strobe its IR emitter, so liveness cannot be checked \
+                         (see security.require_liveness)"
+                    .into(),
+            },
             Ok(Scan::NoFace) => Response::Unavailable { reason: "no face detected".into() },
             Ok(Scan::Dark) => Response::Unavailable {
                 reason: "camera image is dark: privacy shutter closed or IR emitter off".into(),
             },
             Err(r) => r,
         };
-        info!(user, service, result = ?response, "authentication");
+        info!(user, service, elapsed = ?started.elapsed(), result = ?response, "authentication");
         response
     }
 
-    pub fn enroll(&self, user: &str, label: &str) -> Response {
+    /// Guided enrolment. `progress` receives non-final messages; if it returns
+    /// `false` (client gone), enrolment is abandoned.
+    pub fn enroll(
+        &self,
+        user: &str,
+        label: &str,
+        want_preview: bool,
+        progress: &mut dyn FnMut(Response) -> bool,
+    ) -> Response {
         let pipeline = match self.pipeline() {
             Ok(p) => p,
             Err(r) => return r,
@@ -259,54 +419,78 @@ impl Engine {
             Ok(_) => UserStore::new(MODEL_ID),
             Err(e) => return Response::Error { reason: e.to_string() },
         };
-        let _camera = self.camera.lock().unwrap_or_else(|e| e.into_inner());
-        let mut cam = match self.open_camera() {
-            Ok(c) => c,
+        let mut camera = self.camera.lock().unwrap_or_else(|e| e.into_inner());
+        let mut session = match self.choose(&mut camera).and_then(|c| self.open_session(pipeline, &c)) {
+            Ok(s) => s,
             Err(r) => return r,
         };
+        let need_live = self.config.security.require_liveness;
         let deadline = Instant::now() + ENROLL_TIMEOUT;
-        let (mut samples, mut dark): (Vec<Embedding>, usize) = (Vec::new(), 0);
-        let (mut frame_no, mut lit) = (0usize, 0usize);
+        let mut samples: Vec<(Embedding, (f32, f32))> = Vec::new();
+        let mut last_hint = String::new();
         while samples.len() < ENROLL_SAMPLES && Instant::now() < deadline {
-            let frame = match cam.frame() {
-                Ok(f) => f,
-                Err(e) => return Response::Error { reason: format!("capture: {e}") },
+            let obs = match session.next() {
+                Ok(Some(o)) => o,
+                Ok(None) => continue,
+                Err(r) => return r,
             };
-            frame_no += 1;
-            if frame.mean() < DARK_FRAME {
-                dark += 1;
-                continue;
+            if need_live && !session.strobes() && session.lit_frames >= STROBE_GRACE_FRAMES {
+                return Response::Error {
+                    reason: "this camera does not strobe its IR emitter; liveness cannot be checked".into(),
+                };
             }
-            // Spread samples over time to capture small pose changes.
-            lit += 1;
-            if lit % ENROLL_EVERY != 0 {
-                continue;
+            let face = obs.sample.as_ref().map(|s| s.detection);
+            let rel_width = face.map_or(0.0, |f| f.width / obs.frame.width as f32);
+            let hint = match &obs.sample {
+                None => "Position your face in the circle",
+                Some(_) if rel_width < 0.12 => "Move a little closer",
+                Some(_) if rel_width > 0.55 => "Move a little further away",
+                Some(s) if s.detection.score < 0.8 => "Look at the camera",
+                Some(_) if need_live && obs.evidence.is_some_and(|e| !e.is_live(&self.strobe)) => {
+                    "Hold still, checking the IR light"
+                }
+                Some(s) => {
+                    let p = pose(&s.detection);
+                    let live_ok = !need_live || obs.evidence.is_some_and(|e| e.is_live(&self.strobe));
+                    let novel = samples
+                        .iter()
+                        .all(|(_, q)| ((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).sqrt() >= ENROLL_POSE_STEP);
+                    if live_ok && (samples.len() < 2 || novel) {
+                        samples.push((s.embedding.clone(), p));
+                    }
+                    if samples.len() < 2 {
+                        "Look straight at the camera"
+                    } else {
+                        "Slowly move your head in a circle"
+                    }
+                }
+            };
+            let msg = Response::Progress {
+                done: samples.len(),
+                needed: ENROLL_SAMPLES,
+                hint: hint.to_owned(),
+                preview: want_preview.then(|| preview(&obs.frame, face.as_ref())),
+            };
+            if !progress(msg) {
+                info!(user, "enrolment cancelled by client");
+                return Response::Error { reason: "cancelled".into() };
             }
-            match pipeline.process(&frame) {
-                Ok(Some(s)) if s.detection.score >= 0.8 => samples.push(s.embedding),
-                Ok(_) => {}
-                Err(e) => return Response::Error { reason: e.to_string() },
-            }
+            last_hint = hint.to_owned();
         }
+        let lit_frames = session.lit_frames;
+        drop(session);
         if samples.len() < ENROLL_SAMPLES {
-            let reason = if dark > frame_no / 2 {
+            let reason = if lit_frames == 0 {
                 "camera image is dark: open the privacy shutter / configure the IR emitter".to_owned()
             } else {
-                format!(
-                    "only {} of {ENROLL_SAMPLES} good face samples captured; look at the camera",
-                    samples.len()
-                )
+                format!("only {} of {ENROLL_SAMPLES} samples captured: {last_hint}", samples.len())
             };
             return Response::Error { reason };
         }
         let id = store.faces.iter().map(|f| f.id).max().unwrap_or(0) + 1;
-        let count = samples.len();
-        store.faces.push(FaceTemplate {
-            id,
-            label: label.to_owned(),
-            created: store::now(),
-            embeddings: samples,
-        });
+        let embeddings: Vec<Embedding> = samples.into_iter().map(|(e, _)| e).collect();
+        let count = embeddings.len();
+        store.faces.push(FaceTemplate { id, label: label.to_owned(), created: store::now(), embeddings });
         match store::save(&self.state_dir, user, &store) {
             Ok(()) => {
                 info!(user, id, "face enrolled");
@@ -360,5 +544,31 @@ impl Engine {
             }
             Err(e) => Response::Error { reason: e.to_string() },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn det(landmarks: [(f32, f32); 5]) -> Detection {
+        Detection { x: 0.0, y: 0.0, width: 100.0, height: 100.0, score: 0.9, landmarks }
+    }
+
+    #[test]
+    fn pose_reflects_nose_offset() {
+        let frontal = det([(30.0, 40.0), (70.0, 40.0), (50.0, 60.0), (35.0, 80.0), (65.0, 80.0)]);
+        let turned = det([(30.0, 40.0), (70.0, 40.0), (60.0, 60.0), (35.0, 80.0), (65.0, 80.0)]);
+        let (y0, p0) = pose(&frontal);
+        assert!(y0.abs() < 1e-6 && (p0 - 0.5).abs() < 1e-6);
+        assert!((pose(&turned).0 - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn preview_is_square_and_decodable() {
+        let frame = GrayFrame::new(64, 48, vec![100; 64 * 48]).unwrap();
+        let p = preview(&frame, None);
+        assert_eq!((p.width, p.height), (PREVIEW_SIZE as u32, PREVIEW_SIZE as u32));
+        assert_eq!(p.pixels().unwrap().len(), PREVIEW_SIZE * PREVIEW_SIZE);
     }
 }

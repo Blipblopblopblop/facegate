@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Facegate</vendor>
+  <vendor_url>https://github.com/Blipblopblopblop/facegate</vendor_url>
+  <icon_name>camera-web</icon_name>
+
+  <!-- Enrol your own face. Asks for your own password, like Windows Hello asks for your PIN. -->
+  <action id="io.github.blipblopblopblop.facegate.enroll">
+    <description>Set up face unlock</description>
+    <message>Confirm your password to set up face unlock</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+
+  <!-- Turn face unlock on or off for a login service (edits /etc/pam.d). -->
+  <action id="io.github.blipblopblopblop.facegate.pam">
+    <description>Change where face unlock is used</description>
+    <message>Administrator authentication is required to change where face unlock is used</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/facegate-pam</annotate>
+  </action>
+</policyconfig>

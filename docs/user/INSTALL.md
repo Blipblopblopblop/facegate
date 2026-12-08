@@ -2,14 +2,27 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-USR-001 | 1.1 | Approved | @Blipblopblopblop | 2026-12-08 |
+| FG-USR-001 | 1.2 | Approved | @Blipblopblopblop | 2026-12-09 |
 
-> **Status:** v0.x works end to end on verified hardware (see
-> [HARDWARE.md](../HARDWARE.md)), but it is not production-ready. There is no
-> liveness check yet, so a printed photo might be accepted, and enrolment is
-> command-line only. Your password always keeps working.
+> **Status:** v0.2 works end to end on verified hardware (see
+> [HARDWARE.md](../HARDWARE.md)). It rejects screens and video replays, but a
+> printed photo may still be accepted (see
+> [SECURITY_MODEL.md](../SECURITY_MODEL.md#2-current-limitations-v0x)). Your
+> password always keeps working.
 
-## 1. Build and install (from source)
+## 1. Install
+
+### Arch Linux / CachyOS (package)
+
+```sh
+git clone https://github.com/Blipblopblopblop/facegate && cd facegate/packaging/arch
+makepkg -si             # builds the tagged release, verifies the models, installs, starts facegated
+```
+
+Release downloads (`PKGBUILD`, binary tarball) carry build-provenance
+attestations: `gh attestation verify <file> --repo Blipblopblopblop/facegate`.
+
+### Any distribution (from source)
 
 | Distro | Build dependencies |
 |---|---|
@@ -21,7 +34,7 @@
 rustup default stable
 git clone https://github.com/Blipblopblopblop/facegate && cd facegate
 just build              # downloads + verifies the models, builds release binaries
-sudo just install       # binaries, PAM module, models, service, default config, facegate-pam
+sudo just install       # binaries, PAM module, models, service, config, polkit policy, app entry
 sudo systemctl enable --now facegated
 facegate doctor
 ```
@@ -35,25 +48,39 @@ On Debian and Ubuntu the PAM module directory is
 facegate devices        # an "IR" line with format GREY is what you want
 ```
 
-If the IR image is dark, your emitter needs a control value. See
-[HARDWARE.md §3](../HARDWARE.md#3-find-your-camera). Check
-`hardware/devices.toml` first, because your camera may already be listed.
-
-## 3. Enrol your face
-
-Sit centred, look at the camera, and keep your hands away from your face:
+If the IR image is dark, the emitter needs switching on. Cameras in
+`hardware/devices.toml` are handled automatically. For others, sit in front of
+the camera and run:
 
 ```sh
-sudo facegate enroll            # enrols the user who ran sudo
+sudo facegate emitter-configure     # tries the camera's controls, saves the one that lights your face
+```
+
+See [HARDWARE.md §3](../HARDWARE.md#3-find-your-camera) if that finds nothing.
+
+## 3. Set up your face
+
+Open **Face Unlock** from the application menu (or run `facegate-settings`)
+and press **Set up face unlock**. Confirm your password, then follow the
+prompts: look straight at the camera, then slowly move your head in a small
+circle until the ring is full. Use **Try it** to check, and
+**Add another look** for glasses or a hat.
+
+From a terminal:
+
+```sh
+facegate enroll                 # asks for your password (polkit), shows a progress bar
 facegate test                   # should print "Recognised (similarity 0.9…)"
 facegate list
 ```
 
-Enrolling requires root, so nobody at your unlocked session can add their face
-to your account. Run `sudo facegate enroll --label glasses` again to add
-variations.
+Enrolment always asks for the account's own password, so nobody at your
+unlocked session can add their face to your account.
 
 ## 4. Turn it on for logins
+
+In **Face Unlock**, tick where to use it (lock screen, login screen, sudo); it
+asks for an administrator password. Or from a terminal:
 
 ```sh
 sudo facegate-pam enable kde            # KDE lock screen
@@ -64,8 +91,8 @@ facegate-pam status
 ```
 
 **How to log in:** on the login or lock screen, look at the camera and press
-**Enter with the password field empty**. If your face isn't recognised within
-about 4 seconds, type your password as usual.
+**Enter with the password field empty**. "Looking for your face…" appears; if
+your face isn't recognised within about 4 seconds, type your password as usual.
 
 KWallet and GNOME Keyring are encrypted with your password, so after a face
 login they will ask for it once.
@@ -75,10 +102,14 @@ open the first time you edit PAM.
 
 ## 5. Uninstall
 
+Package: `sudo pacman -R facegate` (removes the PAM lines first). From source:
+
 ```sh
 for s in $(facegate-pam status | sed -n 's/^enabled: //p'); do sudo facegate-pam disable "$s"; done
 sudo systemctl disable --now facegated
-sudo rm /usr/bin/facegate /usr/bin/facegated /usr/bin/facegate-pam /usr/lib/security/pam_facegate.so \
-        /usr/lib/systemd/system/facegated.service
+sudo rm /usr/bin/facegate /usr/bin/facegated /usr/bin/facegate-pam /usr/bin/facegate-settings \
+        /usr/lib/security/pam_facegate.so /usr/lib/systemd/system/facegated.service \
+        /usr/share/polkit-1/actions/io.github.blipblopblopblop.facegate.policy \
+        /usr/share/applications/io.github.blipblopblopblop.facegate.settings.desktop
 sudo rm -r /usr/share/facegate /etc/facegate /var/lib/facegate     # deletes enrolled faces
 ```

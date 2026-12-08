@@ -25,9 +25,31 @@ unsafe extern "C" {
     fn pam_end(h: *mut c_void, status: c_int) -> c_int;
 }
 
-/// Refuse every prompt (PAM_CONV_ERR).
-extern "C" fn no_conv(_n: c_int, _m: *mut *const c_void, _r: *mut *mut c_void, _a: *mut c_void) -> c_int {
-    19
+/// `struct pam_message`.
+#[repr(C)]
+struct PamMessage {
+    style: c_int,
+    msg: *const c_char,
+}
+
+/// Print informational and error messages; refuse every prompt (PAM_CONV_ERR).
+extern "C" fn no_conv(n: c_int, m: *mut *const c_void, r: *mut *mut c_void, _a: *mut c_void) -> c_int {
+    for i in 0..usize::try_from(n).unwrap_or(0) {
+        // SAFETY: libpam passes `n` valid message pointers (Linux-PAM array-of-pointers layout).
+        let msg = unsafe { &*(*m.add(i)).cast::<PamMessage>() };
+        match msg.style {
+            // PAM_ERROR_MSG, PAM_TEXT_INFO
+            3 | 4 if !msg.msg.is_null() => {
+                // SAFETY: non-null message text is a NUL-terminated string owned by the module.
+                let text = unsafe { CStr::from_ptr(msg.msg) }.to_string_lossy();
+                println!("[{}] {text}", if msg.style == 3 { "error" } else { "info" });
+            }
+            _ => return 19,
+        }
+    }
+    // SAFETY: `r` is valid for writes; no responses are returned.
+    unsafe { *r = std::ptr::null_mut() };
+    0
 }
 
 fn main() {

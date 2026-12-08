@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Face Unlock
+GenericName=Face authentication settings
+Comment=Set up unlocking your computer with your face
+Exec=facegate-settings
+Icon=camera-web
+Terminal=false
+Categories=Settings;Security;Qt;
+Keywords=face;unlock;login;biometric;hello;camera;infrared;
+StartupWMClass=io.github.blipblopblopblop.facegate.settings

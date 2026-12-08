@@ -7,6 +7,7 @@
 
 mod engine;
 mod peer;
+mod polkit;
 
 use std::io::{BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -21,6 +22,7 @@ use engine::Engine;
 use facegate_core::config::Config;
 use facegate_core::ipc::{self, Request, Response};
 use facegate_core::store;
+use peer::Peer;
 use tracing::{debug, info, warn};
 
 #[derive(Debug, Parser)]
@@ -45,33 +47,50 @@ struct Daemon {
 /// Who may make a request about `user`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Access {
-    /// Only root.
-    Root,
+    /// Root, or the user themself after polkit authorisation (own password).
+    RootOrAuthorisedSelf,
     /// Root or the user themself.
     RootOrSelf,
 }
 
 impl Daemon {
-    fn check(&self, user: &str, peer_uid: u32, access: Access) -> Result<(), Response> {
+    fn check(&self, user: &str, peer: Peer, access: Access) -> Result<(), Response> {
         store::validate_user(user).map_err(|e| Response::Denied { reason: e.to_string() })?;
-        if peer_uid == 0 {
+        if peer.uid == 0 {
             return Ok(());
         }
         // Root (sudo, login, display managers) may ask about anyone; everyone
-        // else (screen lockers, the CLI) only about themselves.
-        if access == Access::RootOrSelf && peer::username(peer_uid).as_deref() == Some(user) {
-            return Ok(());
+        // else (screen lockers, the CLI, the settings app) only about themselves.
+        if peer::username(peer.uid).as_deref() != Some(user) {
+            warn!(peer.uid, user, ?access, "request denied: other account");
+            return Err(Response::Denied { reason: "caller may only act on its own account".into() });
         }
-        warn!(peer_uid, user, ?access, "request denied");
-        Err(Response::Denied {
-            reason: match access {
-                Access::Root => "this request needs root (use sudo)".into(),
-                Access::RootOrSelf => "caller may only act on its own account".into(),
+        match access {
+            Access::RootOrSelf => Ok(()),
+            Access::RootOrAuthorisedSelf => match polkit::check(peer.pid, peer.uid, polkit::ENROLL_ACTION) {
+                Ok(true) => Ok(()),
+                Ok(false) => {
+                    Err(Response::Denied { reason: "not authorised (password not confirmed)".into() })
+                }
+                Err(e) => {
+                    warn!(error = %e, "polkit check failed");
+                    Err(Response::Denied { reason: format!("cannot confirm authorisation ({e}); use sudo") })
+                }
             },
-        })
+        }
     }
 
-    fn handle(&self, request: Request, peer_uid: u32) -> Response {
+    #[cfg(test)]
+    fn handle(&self, request: Request, peer: Peer) -> Response {
+        self.handle_stream(request, peer, &mut |_| true)
+    }
+
+    fn handle_stream(
+        &self,
+        request: Request,
+        peer: Peer,
+        progress: &mut dyn FnMut(Response) -> bool,
+    ) -> Response {
         let (user, access) = match &request {
             Request::Ping => {
                 return Response::Pong {
@@ -79,33 +98,40 @@ impl Daemon {
                     version: env!("CARGO_PKG_VERSION").to_owned(),
                 };
             }
-            Request::Enroll { user, .. } => (user, Access::Root),
+            Request::Enroll { user, .. } => (user, Access::RootOrAuthorisedSelf),
             Request::Authenticate { user, .. } | Request::Remove { user, .. } | Request::List { user } => {
                 (user, Access::RootOrSelf)
             }
         };
-        if let Err(r) = self.check(user, peer_uid, access) {
+        if let Err(r) = self.check(user, peer, access) {
             return r;
         }
         match &request {
             Request::Ping => unreachable!("handled above"),
             Request::Authenticate { user, service } => self.engine.authenticate(user, service),
-            Request::Enroll { user, label } => self.engine.enroll(user, label),
+            Request::Enroll { user, label, preview } => self.engine.enroll(user, label, *preview, progress),
             Request::Remove { user, id } => self.engine.remove(user, *id),
             Request::List { user } => self.engine.list(user),
         }
     }
 
     fn serve(&self, stream: UnixStream) -> anyhow::Result<()> {
-        let uid = peer::uid(&stream).context("SO_PEERCRED")?;
+        let peer = peer::credentials(&stream).context("SO_PEERCRED")?;
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
         let request: Request = ipc::read_message(&mut BufReader::new(&stream))?;
-        debug!(uid, ?request, "request");
-        let response = self.handle(request, uid);
-        debug!(uid, ?response, "response");
-        let mut line = serde_json::to_string(&response)?;
-        line.push('\n');
-        (&stream).write_all(line.as_bytes())?;
+        debug!(?peer, ?request, "request");
+        let send = |r: &Response| -> bool {
+            serde_json::to_string(r)
+                .map(|mut l| {
+                    l.push('\n');
+                    l
+                })
+                .is_ok_and(|l| (&stream).write_all(l.as_bytes()).is_ok())
+        };
+        let response = self.handle_stream(request, peer, &mut |r| send(&r));
+        debug!(?peer, ?response, "response");
+        anyhow::ensure!(send(&response), "client went away");
         Ok(())
     }
 }
@@ -156,6 +182,10 @@ fn main() -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    fn user(uid: u32) -> Peer {
+        Peer { pid: std::process::id(), uid }
+    }
+
     fn daemon() -> Daemon {
         Daemon {
             engine: Engine::with_pipeline(
@@ -168,30 +198,33 @@ mod tests {
 
     #[test]
     fn ping() {
-        assert!(matches!(daemon().handle(Request::Ping, 1000), Response::Pong { protocol: 1, .. }));
+        assert!(matches!(daemon().handle(Request::Ping, user(1000)), Response::Pong { protocol: 1, .. }));
     }
 
     #[test]
     fn root_gets_not_enrolled_for_unknown_user() {
-        let r = daemon().handle(Request::Authenticate { user: "nobody".into(), service: "sudo".into() }, 0);
+        let r =
+            daemon().handle(Request::Authenticate { user: "nobody".into(), service: "sudo".into() }, user(0));
         assert_eq!(r, Response::NotEnrolled);
     }
 
     #[test]
     fn bad_user_name_is_denied() {
-        let r = daemon().handle(Request::Authenticate { user: "../x".into(), service: "sudo".into() }, 0);
+        let r =
+            daemon().handle(Request::Authenticate { user: "../x".into(), service: "sudo".into() }, user(0));
         assert!(matches!(r, Response::Denied { .. }));
     }
 
     #[test]
-    fn enroll_needs_root() {
-        let r = daemon().handle(Request::Enroll { user: "root".into(), label: "x".into() }, 1000);
+    fn enroll_for_another_account_is_denied() {
+        let r = daemon()
+            .handle(Request::Enroll { user: "root".into(), label: "x".into(), preview: false }, user(65534));
         assert!(matches!(r, Response::Denied { .. }));
     }
 
     #[test]
     fn other_users_are_denied() {
-        let r = daemon().handle(Request::List { user: "root".into() }, 65534);
+        let r = daemon().handle(Request::List { user: "root".into() }, user(65534));
         assert!(matches!(r, Response::Denied { .. }));
     }
 
@@ -199,7 +232,7 @@ mod tests {
     fn disabled_is_unavailable() {
         let mut d = daemon();
         d.engine.config.core.enabled = false;
-        let r = d.handle(Request::Authenticate { user: "nobody".into(), service: "sudo".into() }, 0);
+        let r = d.handle(Request::Authenticate { user: "nobody".into(), service: "sudo".into() }, user(0));
         assert!(matches!(r, Response::Unavailable { .. }));
     }
 }

@@ -14,5 +14,8 @@ facegate-core.workspace = true
 thiserror.workspace = true
 tract-onnx = "0.22.6"
 
+[dev-dependencies]
+facegate-camera.workspace = true
+
 [lints]
 workspace = true

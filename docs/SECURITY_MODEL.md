@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-SEC-001 | 1.1 | Approved | @Blipblopblopblop | 2026-12-08 |
+| FG-SEC-001 | 2.0 | Approved | @Blipblopblopblop | 2026-12-09 |
 
 ## 1. Position
 
@@ -21,7 +21,11 @@ Facegate therefore:
 
 ## 2. Current limitations (v0.x)
 
-* **No liveness check yet (M4).** Facegate currently relies on IR imaging alone. Phone and laptop screens emit almost no near-IR, so they appear black to the IR camera and are rejected. **A printed photo or a mask can still be lit by the IR emitter and may be accepted.** Treat v0.x as Tier B even on Tier A hardware.
+* **Strobe liveness only.** Most Windows Hello cameras fire their IR emitter on every other frame. Facegate compares each lit frame with the unlit frame before it and requires the face region to brighten strongly (≥ 25 grey levels and ≥ 2× the background change + 10). Measured on the reference camera: real face +120–140, background +17–19. This rejects phone and monitor screens (no IR, or self-lit so they do not follow the strobe) and anything not physically in front of the camera.
+* **A printed photo or a mask may still be accepted.** Paper is lit by the emitter like skin is, so it passes the strobe check. Defending against it needs a trained IR presentation-attack model, which Facegate does not have yet (M4). An eye-glint (corneal reflection) cue was tried and rejected: at 640×360 the skin highlights saturate at 255 and drown the glints.
+* Cameras whose emitter does not strobe cannot pass the check; with `security.require_liveness = true` (default) they are refused with an explicit message. Setting it to `false` accepts them with IR imaging alone (Tier B).
+* Lockout counters are held in daemon memory and reset when the daemon restarts.
+* Templates are not yet encrypted at rest (M4). They are readable only by root.
 * Lockout counters are held in daemon memory and reset when the daemon restarts.
 * Templates are not yet encrypted at rest (M4). They are readable only by root.
 
@@ -41,9 +45,9 @@ when Tier C is enabled.
 | ID | Property | How |
 |---|---|---|
 | SP-1 | Fail safe: errors never grant access and never lock users out | Only `Success` maps to `PAM_SUCCESS`; everything else falls through |
-| SP-2 | No cross-user probing; no self-enrolment by an attacker with an unlocked session | `SO_PEERCRED`: non-root callers may only authenticate, list or remove their own account; enrolment requires root |
+| SP-2 | No cross-user probing; no enrolment by someone at an unlocked session without the password | `SO_PEERCRED`: non-root callers may only act on their own account; enrolling needs root or polkit `auth_self` (the account's own password, re-asked every time) |
 | SP-3 | Bounded login delay | Daemon attempt timeout plus 2 s IPC timeout in the PAM module |
-| SP-4 | Minimal privileged attack surface | PAM module has no camera, model or parser code beyond 64 KiB JSON lines |
+| SP-4 | Minimal privileged attack surface | PAM module has no camera, model or parser code beyond 256 KiB JSON lines |
 | SP-5 | Templates are protected | 0600 root, state dir 0700; TPM2 or systemd-creds encryption from M4 |
 | SP-6 | Brute-force limits | Per-user lockout after `security.lockout_after` failures (in memory; persistent in M4) |
 | SP-7 | Daemon containment | systemd sandbox: no network, read-only system, no capabilities, syscall filter |
