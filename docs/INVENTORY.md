@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-INV-001 | 1.0 | Approved | @Blipblopblopblop | 2026-12-08 |
+| FG-INV-001 | 1.2 | Approved | @Blipblopblopblop | 2026-12-09 |
 
 A controlled list of everything Facegate is made of, installs, stores and
 depends on. Update this document in the same pull request as any change to
@@ -12,13 +12,15 @@ these items.
 
 | ID | Component | Path | Artifact | Version | Status |
 |---|---|---|---|---|---|
-| C-01 | facegate-core | `crates/facegate-core` | library | 0.1.0 | Implemented |
-| C-02 | facegate-camera | `crates/facegate-camera` | library | 0.1.0 | Discovery done; capture in M1 |
-| C-03 | facegate-emitter | `crates/facegate-emitter` | library | 0.1.0 | Apply done; discovery in M1 |
-| C-04 | facegate-vision | `crates/facegate-vision` | library | 0.1.0 | Interfaces only; M2 |
-| C-05 | facegated | `crates/facegated` | `facegated` binary | 0.1.0 | Skeleton; pipeline in M2 |
-| C-06 | pam-facegate | `crates/pam-facegate` | `pam_facegate.so` | 0.1.0 | Implemented |
-| C-07 | facegate-cli | `crates/facegate-cli` | `facegate` binary | 0.1.0 | Partial; enrolment in M2 |
+| C-01 | facegate-core | `crates/facegate-core` | library | 0.2.0 | Implemented |
+| C-02 | facegate-camera | `crates/facegate-camera` | library | 0.2.0 | Discovery by capture format; V4L2 capture (GREY, YUYV) |
+| C-03 | facegate-emitter | `crates/facegate-emitter` | library | 0.2.0 | XU descriptor parsing, probe, apply, automatic discovery sweep, built-in hardware database |
+| C-04 | facegate-vision | `crates/facegate-vision` | library | 0.2.0 | YuNet detection, alignment, SFace embedding (tract) |
+| C-05 | facegated | `crates/facegated` | `facegated` binary | 0.2.0 | Authentication, guided enrolment with progress, strobe liveness, polkit self-enrolment, lockout |
+| C-06 | pam-facegate | `crates/pam-facegate` | `pam_facegate.so` | 0.2.0 | Implemented |
+| C-07 | facegate-cli | `crates/facegate-cli` | `facegate` binary | 0.2.0 | enroll, test, list, remove, devices, emitter-probe, emitter-configure, doctor |
+| C-08 | facegate-pam | `packaging/pam/facegate-pam.sh` | `facegate-pam` script | 0.2.0 | Enable/disable per PAM service |
+| C-09 | facegate-settings | `crates/facegate-settings` | `facegate-settings` binary ("Face Unlock", Qt/Kirigami) | 0.2.0 | Enrolment with live preview, test, face list, PAM switches |
 
 ## 2. Installed files
 
@@ -29,7 +31,13 @@ these items.
 | F-03 | `/usr/lib/security/pam_facegate.so` (distro libdir may differ) | C-06 | 0644 |
 | F-04 | `/usr/lib/systemd/system/facegated.service` | `packaging/systemd/` | 0644 |
 | F-05 | `/etc/facegate/facegate.toml` | `packaging/config/` | 0644 |
-| F-06 | `/usr/share/facegate/models/*.onnx` | model release (M2) | 0644 |
+| F-06 | `/usr/share/facegate/models/*.onnx` | `packaging/models/fetch-models.sh` | 0644 |
+| F-07 | `/usr/bin/facegate-pam` | C-08 | 0755 |
+| F-08 | `/etc/facegate/emitters/*.toml` | `facegate emitter-configure` or admin | 0644 |
+| F-09 | `/etc/pam.d/<service>` (line or override added by `facegate-pam`) | C-08 | 0644 |
+| F-10 | `/usr/bin/facegate-settings` | C-09 | 0755 |
+| F-11 | `/usr/share/polkit-1/actions/io.github.blipblopblopblop.facegate.policy` | `packaging/polkit/` | 0644 |
+| F-12 | `/usr/share/applications/io.github.blipblopblopblop.facegate.settings.desktop` | `packaging/desktop/` | 0644 |
 
 ## 3. Configuration items
 
@@ -44,7 +52,7 @@ shipped example file parses.
 | D-01 | Face templates (embeddings) | `/var/lib/facegate/models/<user>.json` | **Biometric, special category** | Until `facegate remove` or uninstall |
 | D-02 | Failure snapshots (opt-in) | `/var/lib/facegate/snapshots/` | Biometric | Rotated, max 20 per user (M4) |
 | D-03 | Attempt log | journald | Operational (user, service, result, score) | System journal policy |
-| D-04 | Lockout counters | `/var/lib/facegate/lockout/` | Operational | Expires after `lockout_secs` |
+| D-04 | Lockout counters | Daemon memory (reset on restart; persistence planned M4) | Operational | Expires after `lockout_secs` |
 | D-05 | Runtime socket | `/run/facegate/facegated.sock` | None | Volatile |
 
 ## 5. Third-party dependencies (direct)
@@ -56,18 +64,25 @@ shipped example file parses.
 | `clap` | CLI parsing | MIT OR Apache-2.0 |
 | `libc` | ioctl, getsockopt, getpwuid_r | MIT OR Apache-2.0 |
 | `tracing`, `tracing-subscriber` | Logging | MIT |
-| `ort` (planned, M2) | ONNX Runtime bindings | MIT OR Apache-2.0 |
+| `tract-onnx` | Pure-Rust ONNX inference (ADR-0005) | MIT OR Apache-2.0 |
+| `v4l` | V4L2 capture (build needs libclang) | MIT |
+| `zbus` | polkit `CheckAuthorization` over the system bus (daemon) | MIT |
+| `base64` | Preview images in IPC | MIT OR Apache-2.0 |
+| `cxx-qt`, `cxx-qt-lib`, `cxx-qt-lib-extras`, `cxx` | Rust ↔ Qt bridge for the settings app (ADR-0006) | MIT OR Apache-2.0 |
+| `png` | Preview frames for the settings app | MIT OR Apache-2.0 |
 
-System libraries: `libpam` (link-time, PAM module only) and glibc or musl.
+System libraries: `libpam` (link-time, PAM module only) and glibc or musl. The settings app links Qt 6 (Core, Gui, Qml, Quick, Widgets; LGPL-3.0, dynamically linked) and loads Kirigami, Kirigami Addons and the KDE desktop QML style (LGPL) at run time.
 The complete transitive list is checked by `cargo deny check` in CI against
 [`deny.toml`](../deny.toml).
 
-## 6. Model weights (planned, M2)
+## 6. Model weights
+
+Fetched and verified by `packaging/models/fetch-models.sh`; never committed.
 
 | ID | Model | Purpose | Licence | SHA-256 |
 |---|---|---|---|---|
-| W-01 | to be selected per ADR-0003 | Face detection | must be permissive | pinned at selection |
-| W-02 | to be selected per ADR-0003 | Face embedding | must be permissive | pinned at selection |
+| W-01 | OpenCV Zoo `face_detection_yunet_2023mar.onnx` | Face detection + 5 landmarks | MIT | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` |
+| W-02 | OpenCV Zoo `face_recognition_sface_2021dec.onnx` | 128-d face embedding | Apache-2.0 | `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` |
 
 ## 7. External services
 
@@ -86,7 +101,9 @@ started with `PrivateNetwork=yes`.
 | Dependency policy | `deny.toml` |
 | Toolchain and style | `rust-toolchain.toml`, `rustfmt.toml`, `.editorconfig` |
 | Task runner | `justfile` |
-| Hardware database | `hardware/devices.toml` |
+| Hardware database (compiled into `facegate-emitter`) | `hardware/devices.toml` |
+| Release (tag → build, provenance attestation, GitHub release) | `.github/workflows/release.yml` |
+| Arch package | `packaging/arch/PKGBUILD`, `packaging/arch/facegate.install` |
 
 ## 9. Documentation
 

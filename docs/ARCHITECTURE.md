@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-ARC-001 | 1.0 | Approved | @Blipblopblopblop | 2026-12-08 |
+| FG-ARC-001 | 1.2 | Approved | @Blipblopblopblop | 2026-12-09 |
 
 ## 1. Components
 
@@ -31,7 +31,7 @@
 | `facegate-core` | lib | Configuration, IPC protocol, embeddings and matching, template store |
 | `facegate-camera` | lib | Find cameras, classify IR vs RGB, capture frames |
 | `facegate-emitter` | lib | `UVCIOC_CTRL_QUERY` wrapper; apply and discover emitter controls |
-| `facegate-vision` | lib | Pipeline traits now; ONNX implementations in M2 |
+| `facegate-vision` | lib | YuNet detection, alignment, SFace embedding on tract (ADR-0005) |
 | `facegated` | bin | Daemon: owns camera and templates, authorises callers, runs attempts |
 | `pam-facegate` | cdylib | `pam_facegate.so`: asks the daemon and maps answers to PAM codes |
 | `facegate-cli` | bin | `facegate`: enrolment, diagnostics, emitter tools |
@@ -55,19 +55,28 @@ See [ADR-0002](adr/0002-daemon-and-thin-pam-module.md).
 ## 3. IPC protocol
 
 * Transport: Unix stream socket `/run/facegate/facegated.sock`, mode 0666.
-* Framing: one JSON object per line, at most 64 KiB.
-* Authorisation: the daemon reads the caller's uid with `SO_PEERCRED`. uid 0
-  may ask about any user. Any other uid may only ask about its own login name.
-  This lets unprivileged screen lockers work without letting user A probe user B.
+* Framing: one JSON object per line, at most 256 KiB. `enroll` streams
+  `progress` messages before its final response; every other request has
+  exactly one response. A client that closes the socket cancels enrolment.
+* Authorisation: the daemon reads the caller's pid and uid with `SO_PEERCRED`.
+  uid 0 may ask about any user. Any other uid may only ask about its own login
+  name. This lets unprivileged screen lockers work without letting user A probe
+  user B. Enrolling one's own face additionally needs polkit authorisation for
+  `io.github.blipblopblopblop.facegate.enroll` (`auth_self`): the daemon calls
+  `CheckAuthorization` with the caller as a `unix-process` subject (pid + start
+  time), and the session's polkit agent asks for the user's password.
 * Versioning: `Ping` returns `protocol`. Incompatible changes bump
   `PROTOCOL_VERSION`.
 
 | Request | Responses |
 |---|---|
 | `{"type":"ping"}` | `pong` |
-| `{"type":"authenticate","user":"…","service":"…"}` | `success`, `failure`, `not_enrolled`, `unavailable`, `denied` |
+| `{"type":"authenticate","user":"…","service":"…"}` (root or self) | `success`, `failure`, `not_enrolled`, `unavailable`, `denied` |
+| `{"type":"enroll","user":"…","label":"…","preview":true}` (root, or self + polkit) | `progress`… then `enrolled`, `error`, `unavailable`, `denied` |
+| `{"type":"list","user":"…"}` (root or self) | `faces`, `denied` |
+| `{"type":"remove","user":"…","id":null}` (root or self) | `removed`, `error`, `denied` |
 
-## 4. Authentication sequence (target design, M2)
+## 4. Authentication sequence
 
 ```text
 PAM          facegated                camera/emitter           vision
@@ -77,7 +86,8 @@ PAM          facegated                camera/emitter           vision
  │                │ discard warm-up frames ◄─────│
  │                │ loop until timeout:
  │                │   frame ◄────────────────────│
- │                │   detect, align, embed, liveness ─────────────────►│
+ │                │   skip dark frames (emitter strobes)
+│                │   detect, align, embed (liveness: M4) ─────────────►│
  │                │   match vs templates (cosine ≥ threshold)
  │                │   N consecutive matches ⇒ success
  │                │ close device (always)

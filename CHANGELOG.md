@@ -7,6 +7,42 @@ tracked separately in [docs/REVISION_HISTORY.md](docs/REVISION_HISTORY.md).
 
 ## [Unreleased]
 
+### Added
+- Working face authentication: V4L2 capture, YuNet detection, 5-point alignment, SFace embeddings on tract (pure Rust), N-consecutive-match loop with dark-frame skipping.
+- `facegate enroll | test | list | remove` over new IPC requests.
+- **Face Unlock** settings app (`facegate-settings`): native KDE app (Qt Quick + Kirigami, Rust backend through cxx-qt, ADR-0006) with a circular live preview, segmented progress ring, guidance hints, face list, test button, and switches for lock screen / login screen / sudo (via `pkexec facegate-pam`). `--screenshot <file>` renders it off-screen for documentation.
+- Self-service enrolment: a user may enrol their own face after confirming their own password through polkit (`io.github.blipblopblopblop.facegate.enroll`, `auth_self`); enrolling another account still needs root.
+- Streaming enrolment progress (`Progress` IPC messages with an optional preview image); the CLI shows a progress bar. Closing the client cancels enrolment.
+- Strobe liveness check: the face must brighten when the camera's IR emitter fires (lit vs. unlit frame), which rejects phone/monitor screens and unlit replays. `security.require_liveness` (default on) refuses cameras that do not strobe.
+- Pose-diversity sampling during enrolment (samples must differ in head pose).
+- PAM messages: "Looking for your face…" and the result, shown on login/lock screens and in sudo (`core.show_messages`). Users without an enrolled face see nothing.
+- `facegate emitter-configure`: automatic search for the IR emitter control on unknown cameras; saves `/etc/facegate/emitters/<vendor>-<product>.toml`.
+- Built-in hardware database: verified emitter settings apply automatically, without a config file.
+- Arch Linux `PKGBUILD` (`just package`), desktop entry, polkit policy, and a tag-triggered release workflow with SLSA build-provenance attestations.
+- IR emitter support: UVC extension-unit discovery from USB descriptors, `facegate emitter-probe`, configs in `/etc/facegate/emitters/` applied before every capture.
+- IR camera detection by capture format (GREY) instead of name.
+- `facegate-pam` script to enable/disable Facegate per PAM service (kde, plasmalogin, sddm, sudo, …).
+- Verified model download script with pinned SHA-256 hashes; `just build` / `sudo just install`.
+- `pamtest` example to exercise PAM stacks through the real libpam.
+- Per-user in-memory lockout.
+- Hardware database entry: Dell Latitude 3440 (Microdia 0c45:674c).
+
+### Changed
+- **Breaking:** MSRV raised to 1.88 (needed for the patched `time` crate, RUSTSEC-2026-0009).
+- Default recognition threshold 0.55 → 0.5 (SFace cosine similarity).
+- Version 0.2.0.
+- Faster attempts: two-stage detection at 320 px with face tracking between frames, cached camera choice, `camera.warmup_frames` default 5 → 0.
+- Emitter configs match cameras by USB id (`usb_id`), so they survive `/dev/videoN` renumbering; `device` is now optional.
+- IPC message limit 64 KiB → 256 KiB (preview images).
+
+### Fixed
+- Face unlock failed in daylight with "this camera does not strobe its IR emitter": sunlight's infrared lifted the emitter's off-phase frames (≈ 23) above the fixed darkness cut-off (12). Lit and unlit frames are now told apart relative to the last lit frame.
+
+### Security
+- `facegate-pam` rejects service names that are not plain file names (it is now reachable through `pkexec`).
+- GUI toolkit font licences (OFL-1.1, Ubuntu Font Licence) allowed for that crate only in `deny.toml`.
+- Daemon logs no longer contain ANSI colour codes in journald.
+
 ## [0.1.0] - 2026-12-08
 
 ### Added
@@ -20,7 +56,7 @@ tracked separately in [docs/REVISION_HISTORY.md](docs/REVISION_HISTORY.md).
 - UVC extension-unit ioctl wrapper and emitter configuration apply.
 - `facegate` CLI: `devices`, `status`, `check-config`, `emitter-apply`, `doctor`.
 - Hardened systemd unit and annotated default configuration.
-- CI (fmt, clippy, tests on stable and MSRV 1.85, rustdoc, PAM export check, cargo-deny), OpenSSF Scorecard, Dependabot.
+- CI (fmt, clippy, tests on stable and MSRV 1.88, rustdoc, PAM export check, cargo-deny), OpenSSF Scorecard, Dependabot.
 - Documentation set: plan, architecture, inventory, index, revision history, security model, threat model, privacy, hardware, ADRs 0001–0004, user and developer guides.
 
 [Unreleased]: https://github.com/Blipblopblopblop/facegate/compare/v0.1.0...HEAD

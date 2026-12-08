@@ -1,0 +1,23 @@
+post_install() {
+  systemctl enable --now facegated.service >/dev/null 2>&1 || true
+  cat <<'MSG'
+==> Facegate installed.
+    1. Open "Face Unlock" from the application menu and set up your face.
+    2. In the same app, choose where to use it (lock screen, login screen, sudo).
+    If the camera image stays dark, run:  sudo facegate emitter-configure
+MSG
+}
+
+post_upgrade() {
+  systemctl try-restart facegated.service >/dev/null 2>&1 || true
+}
+
+pre_remove() {
+  # Remove our PAM lines so login keeps working without the module.
+  for f in /etc/pam.d/*; do
+    if grep -qF '# added by facegate' "$f" 2>/dev/null; then
+      /usr/bin/facegate-pam disable "$(basename "$f")" >/dev/null 2>&1 || true
+    fi
+  done
+  systemctl disable --now facegated.service >/dev/null 2>&1 || true
+}

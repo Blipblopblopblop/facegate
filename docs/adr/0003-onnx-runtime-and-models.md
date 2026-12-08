@@ -2,7 +2,7 @@
 
 | Document ID | Status | Date | Deciders |
 |---|---|---|---|
-| FG-ADR-0003 | Accepted | 2026-12-08 | @Blipblopblopblop |
+| FG-ADR-0003 | Accepted; runtime choice superseded by ADR-0005 | 2026-12-08 | @Blipblopblopblop |
 
 ## Context
 We need face detection with landmarks, a face embedding model and, later,
@@ -13,7 +13,7 @@ used by enterprises.
 
 ## Decision
 * Run models with ONNX Runtime through the `ort` crate, using the CPU execution provider by default and OpenVINO or other providers as optional features.
-* Accept only model weights whose licence allows commercial use and redistribution, such as MIT, Apache-2.0 or BSD. Candidates to evaluate in M2 are the OpenCV Zoo **YuNet** detector and **SFace** recogniser. Their licences must be confirmed from the upstream files at selection time and recorded in [INVENTORY.md §6](../INVENTORY.md#6-model-weights-planned-m2) with a SHA-256 hash.
+* Accept only model weights whose licence allows commercial use and redistribution, such as MIT, Apache-2.0 or BSD. Selected: OpenCV Zoo **YuNet 2023mar** (MIT) and **SFace 2021dec** (Apache-2.0). Licences were confirmed from the upstream `LICENSE` files on 2026-12-08 and are recorded with SHA-256 hashes in [INVENTORY.md §6](../INVENTORY.md#6-model-weights).
 * Models ship in a separate package and are never committed to this repository.
 
 ## Alternatives considered

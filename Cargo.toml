@@ -7,13 +7,13 @@ members = [
     "crates/facegate-vision",
     "crates/facegated",
     "crates/pam-facegate",
-    "crates/facegate-cli",
+    "crates/facegate-cli", "crates/facegate-settings",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Blipblopblopblop/facegate"
 authors = ["The Facegate Contributors"]
@@ -23,6 +23,7 @@ publish = false
 facegate-core = { path = "crates/facegate-core" }
 facegate-camera = { path = "crates/facegate-camera" }
 facegate-emitter = { path = "crates/facegate-emitter" }
+facegate-vision = { path = "crates/facegate-vision" }
 
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

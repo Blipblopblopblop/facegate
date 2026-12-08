@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-PLN-001 | 1.0 | Approved | @Blipblopblopblop | 2026-12-08 |
+| FG-PLN-001 | 1.2 | Approved | @Blipblopblopblop | 2026-12-09 |
 
 ## 1. Purpose
 
@@ -71,7 +71,7 @@ Each milestone is a GitHub milestone. Issues are labelled by area (`area:pam`,
 | ID | Deliverable | Status |
 |---|---|---|
 | M0.1 | Repository governance: licences, CoC, security policy, CODEOWNERS, templates | ✅ |
-| M0.2 | Cargo workspace with 7 crates, lints, MSRV 1.85 | ✅ |
+| M0.2 | Cargo workspace with 7 crates, lints, MSRV 1.88 | ✅ |
 | M0.3 | CI: fmt, clippy, tests on stable + MSRV, rustdoc, cargo-deny, Scorecard, Dependabot | ✅ |
 | M0.4 | Core types: config, embeddings, template store, IPC protocol | ✅ |
 | M0.5 | Daemon skeleton with peer-credential authorisation | ✅ |
@@ -79,7 +79,9 @@ Each milestone is a GitHub milestone. Issues are labelled by area (`area:pam`,
 | M0.7 | UVC XU ioctl layer and emitter config apply | ✅ |
 | M0.8 | Documentation set: plan, architecture, inventory, threat model, ADRs | ✅ |
 
-### M1: Hardware layer
+### M1: Hardware layer (done for UVC cameras)
+
+Done: M1.1 capture (GREY/YUYV), M1.2 IR detection by format, M1.3 partly (descriptor parsing and probe; the brightness sweep is manual), M1.4 partly (persistence in `/etc/facegate/emitters/`). Verified on Dell Latitude 3440.
 
 | ID | Deliverable | Acceptance criteria |
 |---|---|---|
@@ -89,7 +91,9 @@ Each milestone is a GitHub milestone. Issues are labelled by area (`area:pam`,
 | M1.4 | `facegate emitter configure` interactive flow plus persistence in `/etc/facegate/emitters/` | Survives reboot and suspend/resume |
 | M1.5 | Hardware database format and CI validation of `hardware/devices.toml` | Schema check in CI |
 
-### M2: Recognition pipeline
+### M2: Recognition pipeline (mostly done)
+
+Done: M2.2–M2.7 using YuNet + SFace on tract (ADR-0005). Open: M2.1 is replaced by ADR-0005; the latency target (p95 < 1.5 s) is not yet met (currently about 2.0 s); FAR evaluation is pending.
 
 | ID | Deliverable | Acceptance criteria |
 |---|---|---|
@@ -101,13 +105,15 @@ Each milestone is a GitHub milestone. Issues are labelled by area (`area:pam`,
 | M2.6 | Daemon authentication state machine (warm-up, N consecutive matches, timeout) | p95 latency < 1.5 s on reference hardware |
 | M2.7 | Model download and verification (SHA-256 pinned, packaged separately) | Install works offline from the package |
 
-### M3: Desktop integration
+### M3: Desktop integration (mostly done)
+
+Done: `facegate-pam` enable/disable script; verified on the KDE lock screen (`kde`) and through the Plasma Login Manager PAM stack (`plasmalogin`); **Face Unlock** app (`facegate-settings`) with live preview, progress ring and guided head movement, like Windows Hello and Face ID; self-enrolment through polkit; PAM prompt messages (M3.3); attempt time cut by tracking and dropping warm-up frames. Open: distro PAM profiles, wider compatibility testing, socket activation.
 
 | ID | Deliverable | Acceptance criteria |
 |---|---|---|
 | M3.1 | Packaged PAM configuration: Debian `pam-auth-update` profile, Fedora `authselect` feature, Arch docs | Install and uninstall leave PAM consistent |
 | M3.2 | Tested with sudo, polkit, GDM, SDDM, LightDM, swaylock, hyprlock, KDE lock screen | Compatibility matrix in [HARDWARE.md](HARDWARE.md) |
-| M3.3 | User feedback through PAM conversation messages ("Looking for face…") | Shown in terminal and GDM |
+| M3.3 | User feedback through PAM conversation messages ("Looking for face…") | Shown in terminal and GDM — **done** (verified in sudo and the KDE lock screen) |
 | M3.4 | Lid-closed, external-monitor and suspend/resume handling | No hangs; quick fall-through |
 | M3.5 | Socket activation (`facegated.socket`) to save idle memory | Daemon idles out after 60 s |
 
@@ -115,7 +121,7 @@ Each milestone is a GitHub milestone. Issues are labelled by area (`area:pam`,
 
 | ID | Deliverable | Acceptance criteria |
 |---|---|---|
-| M4.1 | IR liveness: skin reflectance, screen and photo rejection, emitter on/off frame differencing | Rejects printed photo, phone screen and laptop screen attacks in the PAD test set |
+| M4.1 | IR liveness: skin reflectance, screen and photo rejection, emitter on/off frame differencing | Rejects printed photo, phone screen and laptop screen attacks in the PAD test set. *Emitter on/off differencing done in v0.2 (screens, replays); printed photos still open.* |
 | M4.2 | Per-user lockout and rate limiting in the daemon | Enforced across daemon restarts |
 | M4.3 | Template encryption at rest via TPM2 or `systemd-creds` | Copied template files are useless on another machine |
 | M4.4 | Audit logging (journald with structured fields) | Each attempt logged without biometric data |
@@ -126,8 +132,8 @@ Each milestone is a GitHub milestone. Issues are labelled by area (`area:pam`,
 
 | ID | Deliverable | Acceptance criteria |
 |---|---|---|
-| M5.1 | `.deb` (cargo-deb), `.rpm` (cargo-generate-rpm), AUR `PKGBUILD`, Nix flake | Install, enrol and authenticate on each distro in CI VMs |
-| M5.2 | Signed releases (Sigstore/cosign), SBOM (CycloneDX), SLSA provenance | Verifiable from the release page |
+| M5.1 | `.deb` (cargo-deb), `.rpm` (cargo-generate-rpm), Arch `PKGBUILD`, Nix flake | Install, enrol and authenticate on each distro in CI VMs. *Arch `PKGBUILD` done in v0.2.* |
+| M5.2 | Signed releases (Sigstore/cosign), SBOM (CycloneDX), SLSA provenance | Verifiable from the release page. *Sigstore-signed build-provenance attestations done in v0.2; SBOM open.* |
 | M5.3 | Reproducible builds | Two independent builds match bit for bit |
 | M5.4 | Fedora COPR and Ubuntu PPA | Users can update through their package manager |
 

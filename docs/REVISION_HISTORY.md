@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-REF-001 | living | Living | @Blipblopblopblop | 2026-12-08 |
+| FG-REF-001 | living | Living | @Blipblopblopblop | 2026-12-09 |
 
 This log records changes to **controlled documents** (see [INDEX.md](INDEX.md)).
 Software releases are recorded in [CHANGELOG.md](../CHANGELOG.md).
@@ -18,6 +18,24 @@ Software releases are recorded in [CHANGELOG.md](../CHANGELOG.md).
 
 | Date | Document ID | Rev | Author | Change | PR / commit |
 |---|---|---|---|---|---|
+| 2026-12-09 | FG-ADR-0006 | 1.0 | @Blipblopblopblop | New: native Qt/Kirigami settings app through cxx-qt (replaces egui) | feat/face-login |
+| 2026-12-09 | FG-IDX-001 | 1.2 | @Blipblopblopblop | Register ADR-0006 | feat/face-login |
+| 2026-12-09 | FG-SEC-001 | 2.0 | @Blipblopblopblop | Strobe liveness implemented and measured; printed-photo limit and glint result documented; polkit self-enrolment | feat/face-login |
+| 2026-12-09 | FG-SEC-002 | 1.2 | @Blipblopblopblop | Threats updated for polkit enrolment, strobe liveness and pkexec helper | feat/face-login |
+| 2026-12-09 | FG-ARC-001 | 1.2 | @Blipblopblopblop | Settings app, streaming progress, emitter auto-setup, tracking pipeline | feat/face-login |
+| 2026-12-09 | FG-INV-001 | 1.2 | @Blipblopblopblop | facegate-settings crate, polkit/desktop/Arch packaging, release workflow | feat/face-login |
+| 2026-12-09 | FG-USR-001, FG-USR-002 | 1.2 | @Blipblopblopblop | Arch package and Face Unlock app; `show_messages`, `warmup_frames` 0, `usb_id` | feat/face-login |
+| 2026-12-09 | FG-HW-001 | 1.2 | @Blipblopblopblop | `facegate emitter-configure` and built-in database | feat/face-login |
+| 2026-12-09 | FG-PLN-001 | 1.2 | @Blipblopblopblop | M3 delivered (GUI, liveness, speed, messages, packaging) | feat/face-login |
+| 2026-12-08 | FG-ADR-0005 | 1.0 | @Blipblopblopblop | New: tract replaces ONNX Runtime; measured latency | feat/face-login |
+| 2026-12-08 | FG-ADR-0003 | 1.1 | @Blipblopblopblop | Models selected (YuNet MIT, SFace Apache-2.0); runtime superseded by ADR-0005 | feat/face-login |
+| 2026-12-08 | FG-PLN-001 | 1.1 | @Blipblopblopblop | M1–M3 progress; GUI enrolment added to M3 | feat/face-login |
+| 2026-12-08 | FG-ARC-001 | 1.1 | @Blipblopblopblop | Enrol/list/remove IPC; dark-frame skipping | feat/face-login |
+| 2026-12-08 | FG-INV-001 | 1.1 | @Blipblopblopblop | New components, files, dependencies and pinned model hashes | feat/face-login |
+| 2026-12-08 | FG-SEC-001, FG-SEC-002 | 1.1 | @Blipblopblopblop | Current limitations (no liveness yet), root-only enrolment, lockout status | feat/face-login |
+| 2026-12-08 | FG-HW-001 | 1.1 | @Blipblopblopblop | Dell Latitude 3440 verified; compatibility matrix; keyring note | feat/face-login |
+| 2026-12-08 | FG-USR-001, FG-USR-002 | 1.1 | @Blipblopblopblop | Real install/enrol/enable steps; new config keys | feat/face-login |
+| 2026-12-08 | FG-IDX-001 | 1.1 | @Blipblopblopblop | Register ADR-0005 | feat/face-login |
 | 2026-12-08 | FG-GOV-001…008 | 1.0 | @Blipblopblopblop | Initial governance set: README, CONTRIBUTING, CoC, GOVERNANCE, SECURITY, SUPPORT, CHANGELOG, licences | initial commit |
 | 2026-12-08 | FG-PLN-001 | 1.0 | @Blipblopblopblop | Initial project plan: goals, milestones M0–M6, risks, metrics | initial commit |
 | 2026-12-08 | FG-ARC-001 | 1.0 | @Blipblopblopblop | Initial architecture | initial commit |

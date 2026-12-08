@@ -30,6 +30,32 @@ pub mod code {
 
 const PAM_SERVICE: c_int = 1;
 const PAM_RHOST: c_int = 4;
+const PAM_CONV: c_int = 5;
+const PAM_ERROR_MSG: c_int = 3;
+const PAM_TEXT_INFO: c_int = 4;
+
+/// `struct pam_message`.
+#[repr(C)]
+struct PamMessage {
+    msg_style: c_int,
+    msg: *const c_char,
+}
+
+/// `struct pam_response`.
+#[repr(C)]
+struct PamResponse {
+    resp: *mut c_char,
+    resp_retcode: c_int,
+}
+
+/// `struct pam_conv`.
+#[repr(C)]
+struct PamConv {
+    conv: Option<
+        unsafe extern "C" fn(c_int, *mut *const PamMessage, *mut *mut PamResponse, *mut c_void) -> c_int,
+    >,
+    appdata_ptr: *mut c_void,
+}
 
 /// Opaque `pam_handle_t`.
 #[repr(C)]
@@ -49,10 +75,47 @@ pub fn map_response(response: &Response) -> c_int {
     match response {
         Response::Success { .. } => code::PAM_SUCCESS,
         Response::Failure { .. } => code::PAM_AUTH_ERR,
-        Response::NotEnrolled
-        | Response::Unavailable { .. }
-        | Response::Denied { .. }
-        | Response::Pong { .. } => code::PAM_AUTHINFO_UNAVAIL,
+        _ => code::PAM_AUTHINFO_UNAVAIL,
+    }
+}
+
+/// Show an informational (or error) message through the application's conversation function.
+///
+/// # Safety
+/// `pamh` must be the handle PAM passed to this module.
+unsafe fn say(pamh: *mut PamHandle, text: &str, error: bool) {
+    let Ok(text) = std::ffi::CString::new(text) else { return };
+    let mut conv: *const c_void = std::ptr::null();
+    // SAFETY: valid handle per contract; `conv` is valid for writes.
+    if unsafe { pam_get_item(pamh, PAM_CONV, &mut conv) } != code::PAM_SUCCESS || conv.is_null() {
+        return;
+    }
+    // SAFETY: the PAM_CONV item is a `struct pam_conv` owned by the application.
+    let conv = unsafe { &*conv.cast::<PamConv>() };
+    let Some(f) = conv.conv else { return };
+    let msg = PamMessage { msg_style: if error { PAM_ERROR_MSG } else { PAM_TEXT_INFO }, msg: text.as_ptr() };
+    let mut msg_ptr: *const PamMessage = &msg;
+    let mut resp: *mut PamResponse = std::ptr::null_mut();
+    // SAFETY: one valid message; the application allocates `resp` with malloc.
+    unsafe { f(1, &mut msg_ptr, &mut resp, conv.appdata_ptr) };
+    if !resp.is_null() {
+        // SAFETY: per the PAM conversation contract the module frees the response array and strings.
+        unsafe {
+            if !(*resp).resp.is_null() {
+                libc::free((*resp).resp.cast());
+            }
+            libc::free(resp.cast());
+        }
+    }
+}
+
+/// The message to show for a daemon response, if any.
+pub fn message_for(response: &Response) -> Option<(String, bool)> {
+    match response {
+        Response::Success { .. } => Some(("Face recognised.".into(), false)),
+        Response::Failure { reason } => Some((format!("Face not recognised: {reason}"), true)),
+        Response::Unavailable { reason } => Some((format!("Face unlock unavailable: {reason}"), false)),
+        _ => None,
     }
 }
 
@@ -98,10 +161,27 @@ unsafe fn authenticate(pamh: *mut PamHandle) -> c_int {
     // SAFETY: forwarded caller contract.
     let service = unsafe { get_string_item(pamh, PAM_SERVICE) }.unwrap_or_default();
 
+    let socket = Path::new(ipc::DEFAULT_SOCKET);
+    // Stay silent for users without a face: ask first (fast, no camera).
+    match ipc::call(socket, &Request::List { user: user.clone() }, Duration::from_secs(2)) {
+        Ok(Response::Faces { faces }) if !faces.is_empty() => {}
+        _ => return code::PAM_AUTHINFO_UNAVAIL,
+    }
+    let messages = config.core.show_messages;
+    if messages {
+        // SAFETY: forwarded caller contract.
+        unsafe { say(pamh, "Looking for your face…", false) };
+    }
     // Give the daemon the configured attempt time plus a margin for IPC.
     let timeout = Duration::from_secs(u64::from(config.core.timeout_secs) + 2);
-    match ipc::call(Path::new(ipc::DEFAULT_SOCKET), &Request::Authenticate { user, service }, timeout) {
-        Ok(response) => map_response(&response),
+    match ipc::call(socket, &Request::Authenticate { user, service }, timeout) {
+        Ok(response) => {
+            if messages && let Some((text, error)) = message_for(&response) {
+                // SAFETY: forwarded caller contract.
+                unsafe { say(pamh, &text, error) };
+            }
+            map_response(&response)
+        }
         Err(_) => code::PAM_AUTHINFO_UNAVAIL,
     }
 }
@@ -139,6 +219,13 @@ pub unsafe extern "C" fn pam_sm_setcred(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn messages() {
+        assert_eq!(message_for(&Response::Success { similarity: 0.9 }).unwrap().0, "Face recognised.");
+        assert!(message_for(&Response::Failure { reason: "x".into() }).unwrap().1);
+        assert!(message_for(&Response::NotEnrolled).is_none());
+    }
 
     #[test]
     fn only_success_grants_access() {
