@@ -1,4 +1,6 @@
 post_install() {
+  # Encrypt templates at rest with a TPM-sealed key (before the daemon starts).
+  /usr/bin/facegate-keygen >/dev/null 2>&1 || true
   systemctl enable --now facegated.service >/dev/null 2>&1 || true
   cat <<'MSG'
 ==> Facegate installed.
@@ -11,6 +13,7 @@ MSG
 }
 
 post_upgrade() {
+  /usr/bin/facegate-keygen >/dev/null 2>&1 || true
   systemctl try-restart facegated.service >/dev/null 2>&1 || true
 }
 

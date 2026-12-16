@@ -12,6 +12,8 @@ RuntimeDirectoryMode=0755
 StateDirectory=facegate
 StateDirectoryMode=0700
 ConfigurationDirectory=facegate
+# Template encryption key, decrypted by systemd (TPM2) at start; see facegate-keygen.
+ImportCredential=facegate.template-key
 
 # Camera access
 SupplementaryGroups=video

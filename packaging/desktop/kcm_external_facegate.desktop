@@ -1,0 +1,14 @@
+# Lists "Face Unlock" in System Settings → Security & Privacy. System Settings
+# starts the app itself (it is not an embedded module).
+[Desktop Entry]
+Type=Service
+Name=Face Unlock
+Comment=Unlock with your face on the lock screen, login screen and in system prompts
+Icon=camera-web
+Exec=facegate-settings
+TryExec=facegate-settings
+IsExternalApp=true
+X-KDE-ServiceTypes=SystemSettingsExternalApp
+X-KDE-System-Settings-Parent-Category=security-privacy
+X-KDE-Weight=40
+X-KDE-Keywords=face,unlock,login,biometric,hello,face id,camera,infrared

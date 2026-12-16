@@ -8,6 +8,12 @@ tracked separately in [docs/REVISION_HISTORY.md](docs/REVISION_HISTORY.md).
 ## [Unreleased]
 
 ### Added
+- Hands-free lock screen: Plasma's built-in "Face" method (`kde-face` PAM stack, `noninteractive` module option) unlocks as soon as it recognises you, no Enter. The Face Unlock app's lock screen switch sets it up.
+- Touch ID rules: face unlock stays off after a restart until the password is typed once (`security.password_after_boot`), and after 48 hours without it (`security.password_interval_hours`); typing the password ends a lockout. The PAM module reports password logins from `pam_setcred` (new `password_confirmed` request; `report_only` lines in login stacks).
+- Template encryption at rest: XChaCha20-Poly1305 under a key sealed to the TPM2 as a systemd credential (`facegate-keygen`, `ImportCredential=`); existing files are sealed at daemon start.
+- Face in system prompts: `polkit-1` switch in the app; adding a face still always needs the password.
+- `facegate verify [--reason]`: "is it you?" for scripts and applications, through the system dialog (polkit action `io.github.blipblopblopblop.facegate.verify`).
+- "Face Unlock" listed in System Settings → Security & Privacy.
 - On-screen face scan indicator (`facegate-overlay`, ADR-0007): a Face ID style animation at the top of the screen while the camera looks for you (login screen, sudo, polkit, the Face Unlock app's test), turning green on success and shaking red on failure; and a centred panel with live preview and progress ring when a face is enrolled from the terminal (`facegate enroll`). Runs as a systemd user service in desktop sessions and in the Plasma Login Manager greeter. Not visible on the KDE lock screen yet.
 - `watch` IPC request: the daemon streams authentication and enrolment events, filtered per subscriber; `ui.greeter_users` lists login-screen accounts allowed to see every account's scan state.
 - Working face authentication: V4L2 capture, YuNet detection, 5-point alignment, SFace embeddings on tract (pure Rust), N-consecutive-match loop with dark-frame skipping.

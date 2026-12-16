@@ -23,7 +23,9 @@ required_matches = 2      # consecutive matching frames
 [security]
 require_liveness = true   # face must be lit by the camera's strobing IR emitter
 lockout_after = 5         # failed attempts before face auth is locked
-lockout_secs = 300
+lockout_secs = 300        # typing the password also ends a lockout
+password_after_boot = true   # face stays off after a restart until the password is typed once
+password_interval_hours = 48 # require the password again after this long without it (0 = never)
 
 [privacy]
 snapshot_failures = false # snapshots are biometric data; keep off unless required

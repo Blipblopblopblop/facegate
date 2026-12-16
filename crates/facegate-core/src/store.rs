@@ -1,7 +1,11 @@
 //! Per-user template store: `<state_dir>/models/<user>.json`.
 //!
-//! Templates are biometric data. Files are created `0600 root:root` by the daemon;
-//! encryption at rest (TPM2 / systemd-creds) is planned for milestone M4.
+//! Templates are biometric data. Files are created `0600 root:root` by the daemon.
+//! With a [`SealKey`] they are also encrypted (XChaCha20-Poly1305, bound to
+//! the user name). The daemon gets the key as a systemd credential that
+//! systemd decrypts at service start, normally with the TPM, so a copied disk
+//! does not reveal the templates. Files written without a key stay readable
+//! JSON, and [`migrate`] seals them once a key exists.
 
 use std::path::{Path, PathBuf};
 
@@ -44,6 +48,85 @@ impl UserStore {
     }
 }
 
+/// Name of the systemd credential holding the template key.
+pub const KEY_CREDENTIAL: &str = "facegate.template-key";
+
+/// A 256-bit key sealing the template files.
+pub struct SealKey([u8; 32]);
+
+impl std::fmt::Debug for SealKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SealKey(…)")
+    }
+}
+
+impl SealKey {
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        <[u8; 32]>::try_from(bytes).ok().map(Self)
+    }
+
+    /// The key systemd passed to this service (`ImportCredential=`), if any.
+    pub fn from_credentials() -> Option<std::io::Result<Self>> {
+        let dir = std::env::var_os("CREDENTIALS_DIRECTORY")?;
+        let path = Path::new(&dir).join(KEY_CREDENTIAL);
+        match std::fs::read(&path) {
+            Ok(bytes) => Some(Self::from_bytes(&bytes).ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "template key must be 32 bytes")
+            })),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => Some(Err(e)),
+        }
+    }
+
+    fn cipher(&self) -> chacha20poly1305::XChaCha20Poly1305 {
+        use chacha20poly1305::KeyInit as _;
+        chacha20poly1305::XChaCha20Poly1305::new(&self.0.into())
+    }
+}
+
+/// On-disk form of an encrypted store.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sealed {
+    sealed: u32,
+    nonce: String,
+    ciphertext: String,
+}
+
+/// Associated data: a file only opens as the user it was written for.
+fn aad(user: &str) -> Vec<u8> {
+    format!("facegate-templates-v1:{user}").into_bytes()
+}
+
+fn seal(key: &SealKey, user: &str, plain: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    use base64::Engine as _;
+    use chacha20poly1305::aead::{Aead as _, Payload};
+    let mut nonce = [0u8; 24];
+    getrandom::fill(&mut nonce).map_err(|e| format!("random nonce: {e}"))?;
+    let ct = key
+        .cipher()
+        .encrypt(&nonce.into(), Payload { msg: plain, aad: &aad(user) })
+        .map_err(|_| "encryption failed".to_owned())?;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let sealed = Sealed { sealed: 1, nonce: b64.encode(nonce), ciphertext: b64.encode(ct) };
+    serde_json::to_vec(&sealed).map_err(|e| e.to_string())
+}
+
+fn open(key: &SealKey, user: &str, sealed: &Sealed) -> std::result::Result<Vec<u8>, String> {
+    use base64::Engine as _;
+    use chacha20poly1305::aead::{Aead as _, Payload};
+    if sealed.sealed != 1 {
+        return Err(format!("unknown sealed format {}", sealed.sealed));
+    }
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let nonce = b64.decode(&sealed.nonce).map_err(|e| e.to_string())?;
+    let nonce = <[u8; 24]>::try_from(nonce.as_slice()).map_err(|_| "bad nonce".to_owned())?;
+    let ct = b64.decode(&sealed.ciphertext).map_err(|e| e.to_string())?;
+    key.cipher()
+        .decrypt(&nonce.into(), Payload { msg: &ct, aad: &aad(user) })
+        .map_err(|_| "cannot decrypt: wrong key or damaged file (re-enrol)".to_owned())
+}
+
 /// Reject anything that is not a plausible POSIX login name, so a user name
 /// can never be used for path traversal.
 pub fn validate_user(user: &str) -> Result<()> {
@@ -62,19 +145,36 @@ pub fn user_path(state_dir: &Path, user: &str) -> Result<PathBuf> {
 }
 
 /// Load a user's templates. `Ok(None)` when the user has not enrolled.
-pub fn load(state_dir: &Path, user: &str) -> Result<Option<UserStore>> {
+/// Reads sealed files with `key`, and plain ones with or without it.
+pub fn load(state_dir: &Path, user: &str, key: Option<&SealKey>) -> Result<Option<UserStore>> {
+    Ok(load_inner(state_dir, user, key)?.map(|(store, _)| store))
+}
+
+/// The store and whether its file is sealed.
+fn load_inner(state_dir: &Path, user: &str, key: Option<&SealKey>) -> Result<Option<(UserStore, bool)>> {
     let path = user_path(state_dir, user)?;
-    let text = match std::fs::read_to_string(&path) {
+    let bytes = match std::fs::read(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(source) => return Err(Error::Io { path, source }),
     };
-    let store = serde_json::from_str(&text).map_err(|source| Error::Store { path, source })?;
-    Ok(Some(store))
+    let (plain, sealed) = match serde_json::from_slice::<Sealed>(&bytes) {
+        Ok(s) => {
+            let key = key.ok_or_else(|| Error::Sealed {
+                path: path.clone(),
+                reason: "encrypted, but the template key is not available".into(),
+            })?;
+            (open(key, user, &s).map_err(|reason| Error::Sealed { path: path.clone(), reason })?, true)
+        }
+        Err(_) => (bytes, false),
+    };
+    let store = serde_json::from_slice(&plain).map_err(|source| Error::Store { path, source })?;
+    Ok(Some((store, sealed)))
 }
 
-/// Write a user's templates atomically with mode 0600 inside a 0700 directory.
-pub fn save(state_dir: &Path, user: &str, store: &UserStore) -> Result<()> {
+/// Write a user's templates atomically with mode 0600 inside a 0700 directory,
+/// sealed when `key` is given.
+pub fn save(state_dir: &Path, user: &str, store: &UserStore, key: Option<&SealKey>) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
@@ -88,8 +188,11 @@ pub fn save(state_dir: &Path, user: &str, store: &UserStore) -> Result<()> {
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(io(dir))?;
 
     let tmp = dir.join(format!(".{user}.json.tmp"));
-    let json =
+    let mut json =
         serde_json::to_vec_pretty(store).map_err(|source| Error::Store { path: path.clone(), source })?;
+    if let Some(key) = key {
+        json = seal(key, user, &json).map_err(|reason| Error::Sealed { path: path.clone(), reason })?;
+    }
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -99,6 +202,31 @@ pub fn save(state_dir: &Path, user: &str, store: &UserStore) -> Result<()> {
         .map_err(io(&tmp))?;
     f.write_all(&json).and_then(|()| f.sync_all()).map_err(io(&tmp))?;
     std::fs::rename(&tmp, &path).map_err(io(&path))
+}
+
+/// Seal every plain store under `state_dir`. Returns how many were sealed.
+pub fn migrate(state_dir: &Path, key: &SealKey) -> Result<usize> {
+    let dir = state_dir.join("models");
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(source) => return Err(Error::Io { path: dir, source }),
+    };
+    let mut sealed = 0;
+    for path in entries.flatten().map(|e| e.path()) {
+        let Some(user) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        if validate_user(user).is_err() {
+            continue;
+        }
+        if let Some((store, false)) = load_inner(state_dir, user, Some(key))? {
+            save(state_dir, user, &store, Some(key))?;
+            sealed += 1;
+        }
+    }
+    Ok(sealed)
 }
 
 /// Delete a user's templates. Returns whether a file existed.
@@ -133,7 +261,7 @@ mod tests {
     #[test]
     fn missing_user_is_not_enrolled() {
         let dir = std::env::temp_dir().join(format!("facegate-test-{}", std::process::id()));
-        assert!(load(&dir, "nobody").unwrap().is_none());
+        assert!(load(&dir, "nobody", None).unwrap().is_none());
     }
 
     #[test]
@@ -142,12 +270,43 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("facegate-store-{}", std::process::id()));
         let mut s = UserStore::new("m");
         s.faces.push(FaceTemplate { id: 1, label: "x".into(), created: now(), embeddings: vec![] });
-        save(&dir, "alice", &s).unwrap();
-        assert_eq!(load(&dir, "alice").unwrap(), Some(s));
+        save(&dir, "alice", &s, None).unwrap();
+        assert_eq!(load(&dir, "alice", None).unwrap(), Some(s));
         let mode = std::fs::metadata(user_path(&dir, "alice").unwrap()).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         assert!(delete(&dir, "alice").unwrap());
         assert!(!delete(&dir, "alice").unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sealed_stores_need_the_key_and_the_right_user() {
+        let dir = std::env::temp_dir().join(format!("facegate-sealed-{}", std::process::id()));
+        let key = SealKey::from_bytes(&[7; 32]).unwrap();
+        let other = SealKey::from_bytes(&[8; 32]).unwrap();
+        let mut s = UserStore::new("m");
+        s.faces.push(FaceTemplate {
+            id: 1,
+            label: "x".into(),
+            created: 1,
+            embeddings: vec![Embedding::new(vec![0.25, -1.0]).unwrap()],
+        });
+
+        // Plain file, then migrated: sealed on disk, same content through the key.
+        save(&dir, "alice", &s, None).unwrap();
+        assert_eq!(migrate(&dir, &key).unwrap(), 1);
+        assert_eq!(migrate(&dir, &key).unwrap(), 0, "already sealed");
+        let raw = std::fs::read_to_string(user_path(&dir, "alice").unwrap()).unwrap();
+        assert!(raw.contains("\"sealed\":1") && !raw.contains("embeddings"));
+        assert_eq!(load(&dir, "alice", Some(&key)).unwrap(), Some(s.clone()));
+
+        // Without the key, with another key, or moved to another user: refused.
+        assert!(matches!(load(&dir, "alice", None), Err(Error::Sealed { .. })));
+        assert!(matches!(load(&dir, "alice", Some(&other)), Err(Error::Sealed { .. })));
+        std::fs::copy(user_path(&dir, "alice").unwrap(), user_path(&dir, "bob").unwrap()).unwrap();
+        assert!(matches!(load(&dir, "bob", Some(&key)), Err(Error::Sealed { .. })));
+
+        assert!(SealKey::from_bytes(&[0; 16]).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

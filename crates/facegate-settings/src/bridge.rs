@@ -74,12 +74,44 @@ const PAM_MARK: &str = "# added by facegate";
 const PREVIEW_SAMPLES: i32 = 8;
 
 /// Login services the app can switch, with friendly names and descriptions.
-const SERVICES: [(&str, &str, &str); 4] = [
-    ("kde", "Lock screen", "Unlock after Meta+L, suspend or idle"),
+const SERVICES: [(&str, &str, &str); 5] = [
+    ("kde", "Lock screen", "Unlocks as soon as it sees you after Meta+L, suspend or idle"),
     ("plasmalogin", "Login screen", "Plasma Login Manager"),
     ("sddm", "Login screen", "SDDM"),
+    ("polkit-1", "System prompts", "Administrator dialogs in apps and System Settings"),
     ("sudo", "Administrator commands", "sudo in a terminal"),
 ];
+
+/// Extra PAM services switched together with one in [`SERVICES`].
+fn companions(service: &str) -> &'static [&'static str] {
+    // The lock screen's hands-free "Face" method is a stack of its own.
+    if service == "kde" { &["kde-face"] } else { &[] }
+}
+
+/// Whether a PAM file uses the face (a report-only line does not count).
+fn uses_face(text: &str) -> bool {
+    text.lines().any(|l| l.contains(PAM_MARK) && !l.contains("report_only"))
+}
+
+/// Make the KDE lock screen offer, and start with, its "Face" method.
+fn set_lock_screen_face(enabled: bool) -> Result<(), String> {
+    let run = |args: &[&str]| match std::process::Command::new("kwriteconfig6").args(args).status() {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("kwriteconfig6 failed ({s})")),
+        Err(e) => Err(format!("Cannot run kwriteconfig6: {e}")),
+    };
+    let on = if enabled { "true" } else { "false" };
+    run(&["--file", "kscreenlockerrc", "--group", "Authenticators", "--key", "Face", "--type", "bool", on])?;
+    // The method last used is kept in the state file; start with Face (or back to the password).
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/state")))
+        .ok_or("no home directory")?
+        .join("kscreenlockerrc");
+    let state = state.to_string_lossy();
+    let method = if enabled { "Face" } else { "Regular" };
+    run(&["--file", &state, "--group", "Greeter", "--key", "Authenticator", method])
+}
 
 pub struct BackendRust {
     service_ok: bool,
@@ -176,8 +208,7 @@ fn services_to_json() -> String {
             Path::new("/etc/pam.d").join(svc).exists() || Path::new("/usr/lib/pam.d").join(svc).exists()
         })
         .map(|(svc, name, desc)| {
-            let on = std::fs::read_to_string(Path::new("/etc/pam.d").join(svc))
-                .is_ok_and(|t| t.contains(PAM_MARK));
+            let on = std::fs::read_to_string(Path::new("/etc/pam.d").join(svc)).is_ok_and(|t| uses_face(&t));
             format!(
                 r#"{{"id":{},"name":{},"description":{},"enabled":{on}}}"#,
                 json_str(svc),
@@ -360,11 +391,16 @@ impl qobject::FaceUnlockBackend {
         let thread = self.qt_thread();
         std::thread::spawn(move || {
             let verb = if enabled { "enable" } else { "disable" };
-            let error = match std::process::Command::new("pkexec")
-                .args(["/usr/bin/facegate-pam", verb, &service])
-                .output()
-            {
-                Ok(o) if o.status.success() => String::new(),
+            let mut args = vec!["/usr/bin/facegate-pam", verb, service.as_str()];
+            args.extend_from_slice(companions(&service));
+            let error = match std::process::Command::new("pkexec").args(&args).output() {
+                Ok(o) if o.status.success() => {
+                    if service == "kde" {
+                        set_lock_screen_face(enabled).err().unwrap_or_default()
+                    } else {
+                        String::new()
+                    }
+                }
                 // 126: the user dismissed the authentication dialog.
                 Ok(o) if o.status.code() == Some(126) => String::new(),
                 Ok(o) => sentence(String::from_utf8_lossy(&o.stderr).trim()),
@@ -389,6 +425,15 @@ mod tests {
         assert_eq!(json_str("a\"b\\c\n"), r#""a\"b\\c\u000a""#);
         let j = faces_to_json(&[FaceInfo { id: 1, label: "x".into(), created: 5, samples: 8 }]);
         assert_eq!(j, r#"[{"id":1,"label":"x","created":5,"samples":8}]"#);
+    }
+
+    #[test]
+    fn report_lines_do_not_count_as_enabled() {
+        assert!(uses_face("-auth sufficient pam_facegate.so   # added by facegate\n"));
+        assert!(!uses_face(
+            "-auth optional pam_facegate.so report_only   # added by facegate (password report)\n"
+        ));
+        assert_eq!(companions("kde"), ["kde-face"]);
     }
 
     #[test]

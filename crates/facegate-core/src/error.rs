@@ -27,6 +27,9 @@ pub enum Error {
         source: serde_json::Error,
     },
 
+    #[error("sealed template store {path}: {reason}")]
+    Sealed { path: PathBuf, reason: String },
+
     #[error("invalid user name {0:?}")]
     InvalidUser(String),
 

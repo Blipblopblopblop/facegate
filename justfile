@@ -49,8 +49,11 @@ install:
     test -e /etc/facegate/facegate.toml || install -Dm644 packaging/config/facegate.toml /etc/facegate/facegate.toml
     install -dm755 /etc/facegate/emitters
     install -Dm755 packaging/pam/facegate-pam.sh /usr/bin/facegate-pam
+    install -Dm755 packaging/keys/facegate-keygen.sh /usr/bin/facegate-keygen
+    install -Dm644 packaging/desktop/kcm_external_facegate.desktop /usr/share/plasma/systemsettings/externalmodules/kcm_external_facegate.desktop
     install -Dm644 packaging/polkit/io.github.blipblopblopblop.facegate.policy /usr/share/polkit-1/actions/io.github.blipblopblopblop.facegate.policy
     install -Dm644 packaging/desktop/io.github.blipblopblopblop.facegate.settings.desktop /usr/share/applications/io.github.blipblopblopblop.facegate.settings.desktop
     install -Dm644 packaging/desktop/io.github.blipblopblopblop.facegate.overlay.desktop /usr/share/applications/io.github.blipblopblopblop.facegate.overlay.desktop
     systemctl daemon-reload
+    facegate-keygen
     systemctl restart facegated || true

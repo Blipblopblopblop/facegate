@@ -71,6 +71,14 @@ enum Command {
         #[arg(long)]
         user: Option<String>,
     },
+    /// Confirm it's you, with your face or password, through the system's
+    /// authentication dialog. Exit status 0 when confirmed. For scripts and
+    /// applications ("verify it's you" before showing a secret).
+    Verify {
+        /// Shown in the dialog's details.
+        #[arg(long)]
+        reason: Option<String>,
+    },
     /// Remove enrolled faces.
     Remove {
         #[arg(long)]
@@ -206,6 +214,37 @@ fn emitter_configure(device: Option<PathBuf>, out: &Path) -> anyhow::Result<()> 
         path.display()
     );
     Ok(())
+}
+
+const VERIFY_ACTION: &str = "io.github.blipblopblopblop.facegate.verify";
+
+/// polkit subject for this process: `pid,start-time` (start time from /proc,
+/// so a recycled pid cannot inherit the answer).
+fn polkit_subject() -> String {
+    let pid = std::process::id();
+    let start = std::fs::read_to_string("/proc/self/stat").ok().and_then(|stat| {
+        // Field 22; the command name (field 2) may contain spaces, so count after its ')'.
+        let rest = &stat[stat.rfind(')')? + 2..];
+        rest.split_whitespace().nth(19).map(str::to_owned)
+    });
+    start.map_or_else(|| pid.to_string(), |t| format!("{pid},{t}"))
+}
+
+fn verify(reason: Option<&str>) -> anyhow::Result<()> {
+    let mut cmd = std::process::Command::new("pkcheck");
+    cmd.args(["--action-id", VERIFY_ACTION, "--process", &polkit_subject(), "--allow-user-interaction"]);
+    if let Some(r) = reason {
+        cmd.args(["--detail", "reason", r]);
+    }
+    let status = cmd.status().context("cannot run pkcheck (is polkit installed?)")?;
+    match status.code() {
+        Some(0) => {
+            println!("Confirmed.");
+            Ok(())
+        }
+        Some(2) => anyhow::bail!("cancelled"),
+        _ => anyhow::bail!("not confirmed"),
+    }
 }
 
 fn test(user: Option<String>) -> anyhow::Result<()> {
@@ -399,6 +438,7 @@ fn main() -> ExitCode {
         Command::Test { user } => test(user),
         Command::List { user } => list(user),
         Command::Remove { user, id } => remove(user, id),
+        Command::Verify { reason } => verify(reason.as_deref()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -417,5 +457,13 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn polkit_subject_has_start_time() {
+        let s = polkit_subject();
+        let (pid, start) = s.split_once(',').expect("pid,start-time");
+        assert_eq!(pid, std::process::id().to_string());
+        assert!(start.parse::<u64>().unwrap() > 0);
     }
 }

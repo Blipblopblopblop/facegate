@@ -101,13 +101,25 @@ pub struct SecurityConfig {
     pub require_liveness: bool,
     /// Failed face attempts before face auth is locked for the user.
     pub lockout_after: u32,
-    /// Lockout duration in seconds.
+    /// Lockout duration in seconds. Typing the password also ends a lockout.
     pub lockout_secs: u32,
+    /// Like Touch ID: after the daemon starts (boot, update) face authentication
+    /// stays off for a user until they have typed their password once.
+    pub password_after_boot: bool,
+    /// Require the password again when it has not been used for this many
+    /// hours (Touch ID uses 48). 0 disables the rule.
+    pub password_interval_hours: u32,
 }
 
 impl Default for SecurityConfig {
     fn default() -> Self {
-        Self { require_liveness: true, lockout_after: 5, lockout_secs: 300 }
+        Self {
+            require_liveness: true,
+            lockout_after: 5,
+            lockout_secs: 300,
+            password_after_boot: true,
+            password_interval_hours: 48,
+        }
     }
 }
 

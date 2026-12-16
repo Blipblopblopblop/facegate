@@ -31,6 +31,6 @@ Facegate for employees:
 * Record the processing in your records of processing activities.
 * Keep enrolment voluntary and self-service: users enrol themselves.
 * Run a DPIA where required.
-* Enable template encryption (M4) and full-disk encryption.
+* Keep template encryption on (`facegate-keygen`, run by the installer) and use full-disk encryption.
 
 This is not legal advice.

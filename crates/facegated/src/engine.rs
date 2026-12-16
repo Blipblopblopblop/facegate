@@ -1,6 +1,6 @@
 //! The authentication engine: owns the models, the camera and the lockout state.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -11,7 +11,7 @@ use facegate_core::config::{CameraPolicy, Config};
 use facegate_core::embedding::{Embedding, best_match};
 use facegate_core::frame::GrayFrame;
 use facegate_core::ipc::{Event, FaceInfo, Outcome, Preview, Response};
-use facegate_core::store::{self, FaceTemplate, UserStore};
+use facegate_core::store::{self, FaceTemplate, SealKey, UserStore};
 use facegate_emitter::EmitterConfig;
 use facegate_vision::liveness::{self, StrobeEvidence, StrobePolicy};
 use facegate_vision::{Detection, FaceSample, MODEL_ID, Pipeline};
@@ -60,9 +60,32 @@ pub struct Engine {
     /// Serialises camera use: one attempt at a time.
     camera: Mutex<Option<Choice>>,
     lockouts: Mutex<HashMap<String, Lockout>>,
+    /// When each user last authenticated without their face (password), since the daemon started.
+    passwords: Mutex<HashMap<String, Instant>>,
+    /// Users with an enrolment authorisation (polkit) in progress: their polkit
+    /// prompt must be answered with the password, never the face.
+    password_only: Mutex<HashSet<String>>,
     strobe: StrobePolicy,
     /// Progress reports for on-screen overlays.
     pub bus: Bus,
+    /// Encrypts the template files, when systemd provides it.
+    pub key: Option<SealKey>,
+}
+
+/// PAM service of polkit's authentication agent helper.
+const POLKIT_SERVICE: &str = "polkit-1";
+
+/// See [`Engine::password_only`].
+#[derive(Debug)]
+pub struct PasswordOnly<'a> {
+    engine: &'a Engine,
+    user: String,
+}
+
+impl Drop for PasswordOnly<'_> {
+    fn drop(&mut self) {
+        self.engine.password_only.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.user);
+    }
 }
 
 /// Outcome of scanning frames for a matching face.
@@ -191,8 +214,11 @@ impl Engine {
             pipeline,
             camera: Mutex::new(None),
             lockouts: Mutex::new(HashMap::new()),
+            passwords: Mutex::new(HashMap::new()),
+            password_only: Mutex::new(HashSet::new()),
             strobe: StrobePolicy::default(),
             bus: Bus::default(),
+            key: None,
         }
     }
 
@@ -364,15 +390,56 @@ impl Engine {
         }
     }
 
+    /// Why the password is needed before face authentication may run, if it is.
+    fn password_needed(&self, user: &str) -> Option<String> {
+        let sec = &self.config.security;
+        let map = self.passwords.lock().unwrap_or_else(|e| e.into_inner());
+        match map.get(user) {
+            None if sec.password_after_boot => {
+                Some("type your password once after a restart to turn Face Unlock on".into())
+            }
+            Some(t)
+                if sec.password_interval_hours > 0
+                    && t.elapsed() > Duration::from_secs(u64::from(sec.password_interval_hours) * 3600) =>
+            {
+                Some(format!(
+                    "type your password: Face Unlock asks for it every {} hours",
+                    sec.password_interval_hours
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// The user proved themself another way (password): re-arm face authentication.
+    pub fn password_confirmed(&self, user: &str) -> Response {
+        self.passwords.lock().unwrap_or_else(|e| e.into_inner()).insert(user.to_owned(), Instant::now());
+        let cleared = self.lockouts.lock().unwrap_or_else(|e| e.into_inner()).remove(user).is_some();
+        info!(user, cleared_lockout = cleared, "password confirmed");
+        Response::Done
+    }
+
+    /// While the guard lives, `user`'s polkit prompts refuse the face (adding a
+    /// face must be confirmed with the password, as with Touch ID).
+    pub fn password_only(&self, user: &str) -> PasswordOnly<'_> {
+        self.password_only.lock().unwrap_or_else(|e| e.into_inner()).insert(user.to_owned());
+        PasswordOnly { engine: self, user: user.to_owned() }
+    }
+
     pub fn authenticate(&self, user: &str, service: &str) -> Response {
         let started = Instant::now();
         if !self.config.core.enabled {
             return Response::Unavailable { reason: "face authentication is disabled".into() };
         }
+        if service == POLKIT_SERVICE
+            && self.password_only.lock().unwrap_or_else(|e| e.into_inner()).contains(user)
+        {
+            return Response::Unavailable { reason: "adding a face needs your password".into() };
+        }
         if self.locked_out(user) {
             return Response::Unavailable { reason: "too many failed attempts; try again later".into() };
         }
-        let store = match store::load(&self.state_dir, user) {
+        let store = match store::load(&self.state_dir, user, self.key.as_ref()) {
             Ok(None) => return Response::NotEnrolled,
             Ok(Some(s)) => s,
             Err(e) => {
@@ -388,6 +455,10 @@ impl Engine {
         let templates: Vec<Embedding> = store.embeddings().cloned().collect();
         if templates.is_empty() {
             return Response::NotEnrolled;
+        }
+        if let Some(reason) = self.password_needed(user) {
+            info!(user, service, "face authentication needs the password first");
+            return Response::Unavailable { reason };
         }
         let pipeline = match self.pipeline() {
             Ok(p) => p,
@@ -500,7 +571,7 @@ impl Engine {
             Ok(p) => p,
             Err(r) => return r,
         };
-        let mut store = match store::load(&self.state_dir, user) {
+        let mut store = match store::load(&self.state_dir, user, self.key.as_ref()) {
             Ok(Some(s)) if s.model_id == MODEL_ID => s,
             Ok(_) => UserStore::new(MODEL_ID),
             Err(e) => return Response::Error { reason: e.to_string() },
@@ -577,7 +648,7 @@ impl Engine {
         let embeddings: Vec<Embedding> = samples.into_iter().map(|(e, _)| e).collect();
         let count = embeddings.len();
         store.faces.push(FaceTemplate { id, label: label.to_owned(), created: store::now(), embeddings });
-        match store::save(&self.state_dir, user, &store) {
+        match store::save(&self.state_dir, user, &store, self.key.as_ref()) {
             Ok(()) => {
                 info!(user, id, "face enrolled");
                 Response::Enrolled { id, samples: count }
@@ -587,7 +658,7 @@ impl Engine {
     }
 
     pub fn list(&self, user: &str) -> Response {
-        match store::load(&self.state_dir, user) {
+        match store::load(&self.state_dir, user, self.key.as_ref()) {
             Ok(None) => Response::Faces { faces: Vec::new() },
             Ok(Some(s)) => Response::Faces {
                 faces: s
@@ -608,7 +679,7 @@ impl Engine {
     pub fn remove(&self, user: &str, id: Option<u32>) -> Response {
         let result = match id {
             None => store::delete(&self.state_dir, user).map(usize::from),
-            Some(id) => match store::load(&self.state_dir, user) {
+            Some(id) => match store::load(&self.state_dir, user, self.key.as_ref()) {
                 Ok(Some(mut s)) => {
                     let before = s.faces.len();
                     s.faces.retain(|f| f.id != id);
@@ -616,7 +687,7 @@ impl Engine {
                     if s.faces.is_empty() {
                         store::delete(&self.state_dir, user).map(|_| removed)
                     } else {
-                        store::save(&self.state_dir, user, &s).map(|()| removed)
+                        store::save(&self.state_dir, user, &s, self.key.as_ref()).map(|()| removed)
                     }
                 }
                 Ok(None) => Ok(0),
@@ -672,6 +743,45 @@ mod tests {
         // Light drops for good: misread only briefly, then accepted as the new lit level.
         let c = classify(&[60.0, 35.0, 35.0, 35.0, 35.0, 35.0]);
         assert!(!c[c.len() - 1]);
+    }
+
+    fn engine(config: Config) -> Engine {
+        Engine::with_pipeline(config, "/nonexistent/facegate".into(), Err("test".into()))
+    }
+
+    #[test]
+    fn password_needed_after_start_until_confirmed() {
+        let e = engine(Config::default());
+        assert!(e.password_needed("ali").is_some());
+        assert_eq!(e.password_confirmed("ali"), Response::Done);
+        assert!(e.password_needed("ali").is_none());
+        assert!(e.password_needed("bob").is_some(), "per user");
+
+        let mut relaxed = Config::default();
+        relaxed.security.password_after_boot = false;
+        assert!(engine(relaxed).password_needed("ali").is_none());
+    }
+
+    #[test]
+    fn enrolment_prompts_refuse_the_face() {
+        let e = engine(Config::default());
+        let guard = e.password_only("ali");
+        let r = e.authenticate("ali", POLKIT_SERVICE);
+        assert!(matches!(r, Response::Unavailable { reason } if reason.contains("password")));
+        drop(guard);
+        // Without the guard the request goes on (here: no templates).
+        assert_eq!(e.authenticate("ali", POLKIT_SERVICE), Response::NotEnrolled);
+    }
+
+    #[test]
+    fn password_ends_a_lockout() {
+        let e = engine(Config::default());
+        for _ in 0..e.config.security.lockout_after {
+            e.record("ali", false);
+        }
+        assert!(e.locked_out("ali"));
+        e.password_confirmed("ali");
+        assert!(!e.locked_out("ali"));
     }
 
     #[test]

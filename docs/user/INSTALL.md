@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-USR-001 | 1.3 | Approved | @Blipblopblopblop | 2026-12-16 |
+| FG-USR-001 | 1.4 | Approved | @Blipblopblopblop | 2026-12-16 |
 
 > **Status:** v0.2 works end to end on verified hardware (see
 > [HARDWARE.md](../HARDWARE.md)). It rejects screens and video replays, but a
@@ -81,29 +81,51 @@ the middle of the screen (press Ctrl+C in the terminal to cancel).
 
 ## 4. Turn it on for logins
 
-In **Face Unlock**, tick where to use it (lock screen, login screen, sudo); it
-asks for an administrator password. Or from a terminal:
+In **Face Unlock** (also in System Settings → Security & Privacy), tick where
+to use it (lock screen, login screen, system prompts, sudo); it asks for an
+administrator password. Or from a terminal:
 
 ```sh
-sudo facegate-pam enable kde            # KDE lock screen
+sudo facegate-pam enable kde kde-face   # KDE lock screen (password field + hands-free Face method)
 sudo facegate-pam enable plasmalogin    # Plasma Login Manager (Plasma 6.8+)
 sudo facegate-pam enable sddm           # SDDM
+sudo facegate-pam enable polkit-1       # administrator dialogs (polkit)
 sudo facegate-pam enable sudo           # sudo
 facegate-pam status
 ```
 
-**How to log in:** on the login or lock screen, look at the camera and press
-**Enter with the password field empty**. "Looking for your face…" appears; if
-your face isn't recognised within about 4 seconds, type your password as usual.
+For the hands-free lock screen, the app also turns on the lock screen's Face
+method for you; from a terminal:
+
+```sh
+kwriteconfig6 --file kscreenlockerrc --group Authenticators --key Face --type bool true
+kwriteconfig6 --file ~/.local/state/kscreenlockerrc --group Greeter --key Authenticator Face
+```
+
+**Lock screen:** just look at it. It unlocks as soon as it recognises you, no
+key needed; the buttons under the clock switch between Face and Password.
+
+**Login screen:** pick your account, look at the camera and press **Enter
+with the password field empty**. "Looking for your face…" appears; if your
+face isn't recognised within about 4 seconds, type your password as usual.
+
+**Like Touch ID, the password is needed:** after every restart (once), after
+48 hours without it, and after 5 failed face attempts. Until then the prompt
+says so. Adding a face always asks for the password, never the face.
+
+Applications and scripts can ask "is it you?" with `facegate verify` (face or
+password through the normal system dialog; exit status 0 when confirmed).
+
+Face templates are encrypted with a key sealed to the computer's TPM
+(`facegate-keygen`, run by the installer).
 
 While the camera looks for you, a Face ID style indicator appears at the top
 of the screen: on the login screen, for `sudo`, for polkit prompts and in the
 Face Unlock app. It turns green with a check mark when you are recognised and
 shakes red when you are not. It is the `facegate-overlay` user service; turn
 it off with `systemctl --user mask facegate-overlay` (and for the login
-screen, remove `plasmalogin` from `ui.greeter_users`). On the KDE **lock
-screen** the indicator is not shown yet (Plasma hides all other windows
-there); the "Looking for your face…" text still is.
+screen, remove `plasmalogin` from `ui.greeter_users`). The KDE **lock
+screen** shows its own Face progress instead (Plasma hides other windows there).
 
 KWallet and GNOME Keyring are encrypted with your password, so after a face
 login they will ask for it once.

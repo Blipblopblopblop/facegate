@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-ADR-0007 | 1.0 | Accepted | @Blipblopblopblop | 2026-12-16 |
+| FG-ADR-0007 | 1.1 | Accepted | @Blipblopblopblop | 2026-12-16 |
 
 ## Context
 
@@ -44,8 +44,9 @@ different UI, often as a different user (`sudo facegate enroll` runs as root).
 * Greeter accounts learn which account is authenticating and its outcome. The
   login screen already shows the account list, so this adds little.
 * The KDE lock screen (kscreenlocker) hides all other surfaces while locked,
-  so the overlay is not visible there; it would need KWin's privileged
-  `kde_lockscreen_overlay_v1` protocol. PAM text still appears there.
+  so the overlay is not visible there. The lock screen instead uses its own
+  built-in "Face" method (PAM service `kde-face`), which shows progress in
+  its own UI and retries without Enter.
 * Compositors without layer-shell (GNOME) show the overlay as a normal
   window or not at all; only KDE Plasma is supported for now.
 * Each subscriber costs one daemon thread; subscriptions are capped at four

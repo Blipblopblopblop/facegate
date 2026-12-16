@@ -68,16 +68,24 @@ impl Daemon {
         }
         match access {
             Access::RootOrSelf => Ok(()),
-            Access::RootOrAuthorisedSelf => match polkit::check(peer.pid, peer.uid, polkit::ENROLL_ACTION) {
-                Ok(true) => Ok(()),
-                Ok(false) => {
-                    Err(Response::Denied { reason: "not authorised (password not confirmed)".into() })
+            Access::RootOrAuthorisedSelf => {
+                // The polkit prompt this triggers must be answered with the password.
+                let password_only = self.engine.password_only(user);
+                let verdict = polkit::check(peer.pid, peer.uid, polkit::ENROLL_ACTION);
+                drop(password_only);
+                match verdict {
+                    Ok(true) => Ok(()),
+                    Ok(false) => {
+                        Err(Response::Denied { reason: "not authorised (password not confirmed)".into() })
+                    }
+                    Err(e) => {
+                        warn!(error = %e, "polkit check failed");
+                        Err(Response::Denied {
+                            reason: format!("cannot confirm authorisation ({e}); use sudo"),
+                        })
+                    }
                 }
-                Err(e) => {
-                    warn!(error = %e, "polkit check failed");
-                    Err(Response::Denied { reason: format!("cannot confirm authorisation ({e}); use sudo") })
-                }
-            },
+            }
         }
     }
 
@@ -103,9 +111,10 @@ impl Daemon {
                 return Response::Error { reason: "watch is a streaming request".into() };
             }
             Request::Enroll { user, .. } => (user, Access::RootOrAuthorisedSelf),
-            Request::Authenticate { user, .. } | Request::Remove { user, .. } | Request::List { user } => {
-                (user, Access::RootOrSelf)
-            }
+            Request::Authenticate { user, .. }
+            | Request::Remove { user, .. }
+            | Request::List { user }
+            | Request::PasswordConfirmed { user } => (user, Access::RootOrSelf),
         };
         if let Err(r) = self.check(user, peer, access) {
             return r;
@@ -116,6 +125,7 @@ impl Daemon {
             Request::Enroll { user, label, preview } => self.engine.enroll(user, label, *preview, progress),
             Request::Remove { user, id } => self.engine.remove(user, *id),
             Request::List { user } => self.engine.list(user),
+            Request::PasswordConfirmed { user } => self.engine.password_confirmed(user),
         }
     }
 
@@ -180,7 +190,24 @@ fn main() -> anyhow::Result<()> {
 
     let args = Args::parse();
     let config = Config::load(&args.config)?;
-    let daemon = Arc::new(Daemon { engine: Engine::new(config, args.state_dir) });
+    let mut engine = Engine::new(config, args.state_dir);
+    match store::SealKey::from_credentials() {
+        Some(Ok(key)) => {
+            match store::migrate(&engine.state_dir, &key) {
+                Ok(0) => {}
+                Ok(n) => info!(count = n, "encrypted existing template files"),
+                Err(e) => warn!(error = %e, "cannot encrypt existing template files"),
+            }
+            info!("template files are encrypted");
+            engine.key = Some(key);
+        }
+        Some(Err(e)) => warn!(error = %e, "template key unusable; templates stay unencrypted"),
+        None => warn!(
+            "no template key ({}); templates are not encrypted at rest. Create it with `facegate-keygen`",
+            store::KEY_CREDENTIAL
+        ),
+    }
+    let daemon = Arc::new(Daemon { engine });
 
     if args.socket.exists() {
         std::fs::remove_file(&args.socket).context("removing stale socket")?;

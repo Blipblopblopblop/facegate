@@ -42,6 +42,10 @@ pub enum Request {
     Remove { user: String, id: Option<u32> },
     /// List the enrolled faces of `user` (root or the user).
     List { user: String },
+    /// The PAM module saw `user` authenticate with something other than their
+    /// face (normally the password). Re-enables face authentication after a
+    /// restart, the password interval, or a lockout (root or the user).
+    PasswordConfirmed { user: String },
     /// Subscribe to [`Event`]s (anyone; each watcher only sees what concerns it).
     /// The daemon answers with an endless stream of `event` messages.
     Watch,
@@ -109,6 +113,8 @@ pub enum Response {
         id: u32,
         samples: usize,
     },
+    /// The request was carried out (no data to return).
+    Done,
     /// Faces were removed.
     Removed {
         count: usize,

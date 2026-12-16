@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-INV-001 | 1.3 | Approved | @Blipblopblopblop | 2026-12-16 |
+| FG-INV-001 | 1.4 | Approved | @Blipblopblopblop | 2026-12-16 |
 
 A controlled list of everything Facegate is made of, installs, stores and
 depends on. Update this document in the same pull request as any change to
@@ -42,6 +42,10 @@ these items.
 | F-13 | `/usr/bin/facegate-overlay` | C-10 | 0755 |
 | F-14 | `/usr/lib/systemd/user/facegate-overlay.service` plus links in `graphical-session.target.wants/` and `plasma-login-wayland.target.wants/` | `packaging/systemd/` | 0644 |
 | F-15 | `/usr/share/applications/io.github.blipblopblopblop.facegate.overlay.desktop` | `packaging/desktop/` | 0644 |
+| F-16 | `/usr/bin/facegate-keygen` | `packaging/keys/` | 0755 |
+| F-17 | `/etc/credstore.encrypted/facegate.template-key` | `facegate-keygen` | 0600 |
+| F-18 | `/usr/share/plasma/systemsettings/externalmodules/kcm_external_facegate.desktop` | `packaging/desktop/` | 0644 |
+| F-19 | `/etc/pam.d/kde-face` (lock screen Face method) | C-08 | 0644 |
 
 ## 3. Configuration items
 
@@ -74,6 +78,7 @@ shipped example file parses.
 | `base64` | Preview images in IPC | MIT OR Apache-2.0 |
 | `cxx-qt`, `cxx-qt-lib`, `cxx-qt-lib-extras`, `cxx` | Rust ↔ Qt bridge for the settings app and overlay (ADR-0006, ADR-0007) | MIT OR Apache-2.0 |
 | `png` | Preview frames for the settings app and overlay | MIT OR Apache-2.0 |
+| `chacha20poly1305`, `getrandom` | Template encryption at rest | Apache-2.0 OR MIT |
 
 System libraries: `libpam` (link-time, PAM module only) and glibc or musl. The settings app links Qt 6 (Core, Gui, Qml, Quick, Widgets; LGPL-3.0, dynamically linked) and loads Kirigami, Kirigami Addons and the KDE desktop QML style (LGPL) at run time. The overlay links Qt 6 (Core, Gui, Qml, Quick) and loads LayerShellQt (LGPL) at run time.
 The complete transitive list is checked by `cargo deny check` in CI against

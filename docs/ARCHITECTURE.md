@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-ARC-001 | 1.3 | Approved | @Blipblopblopblop | 2026-12-16 |
+| FG-ARC-001 | 1.4 | Approved | @Blipblopblopblop | 2026-12-16 |
 
 ## 1. Components
 
@@ -78,6 +78,7 @@ See [ADR-0002](adr/0002-daemon-and-thin-pam-module.md).
 | `{"type":"enroll","user":"…","label":"…","preview":true}` (root, or self + polkit) | `progress`… then `enrolled`, `error`, `unavailable`, `denied` |
 | `{"type":"list","user":"…"}` (root or self) | `faces`, `denied` |
 | `{"type":"remove","user":"…","id":null}` (root or self) | `removed`, `error`, `denied` |
+| `{"type":"password_confirmed","user":"…"}` (root or self; sent by the PAM module from `pam_setcred` when the password, not the face, authenticated) | `done` |
 | `{"type":"watch"}` (anyone, filtered) | `event`… (keepalive every 20 s), or `denied` past 4 subscriptions per uid |
 
 `event` kinds: `auth_started`, `auth_face` (face in view or not),
@@ -87,6 +88,23 @@ See [ADR-0002](adr/0002-daemon-and-thin-pam-module.md).
 subscriber receives events about its own account; root receives all; accounts
 in `ui.greeter_users` receive every account's `auth_*` events but no
 enrolment events. See [ADR-0007](adr/0007-on-screen-overlay.md).
+
+### Touch ID style rules
+
+The daemon keeps, in memory, when each user last authenticated *without* the
+face. `pam_setcred` (called by sudo, login managers and the lock screen after
+every success) is where the PAM module learns that; the module marks its PAM
+handle when the face succeeded, so only other successes are reported. Stacks
+that do not use the face (login screens) get an `optional pam_facegate.so
+report_only` line from `facegate-pam` for this. Face authentication answers
+`unavailable` until a password has been reported since the daemon started,
+when the last one is older than `security.password_interval_hours`, and during
+a lockout (which a password also ends).
+
+The KDE lock screen's hands-free Face method runs the dedicated stack
+`kde-face` (`auth required pam_facegate.so noninteractive`); the lock screen
+retries it every second while its UI is visible, so `noninteractive` makes
+each attempt last at least 2.5 s.
 
 ### On-screen overlay
 
@@ -122,7 +140,8 @@ PAM          facegated                camera/emitter           vision
 |---|---|---|---|
 | `/etc/facegate/facegate.toml` | Configuration | 0644 | Optional; defaults are safe |
 | `/etc/facegate/emitters/*.toml` | Emitter controls per camera | 0644 | M1 |
-| `/var/lib/facegate/models/<user>.json` | Embeddings (biometric templates) | 0600, dir 0700 | Encrypted at rest from M4 |
+| `/var/lib/facegate/models/<user>.json` | Embeddings (biometric templates) | 0600, dir 0700 | XChaCha20-Poly1305 with the user name as associated data, when the key exists |
+| `/etc/credstore.encrypted/facegate.template-key` | Template key (systemd credential, TPM2 + host key) | 0600 | `facegate-keygen`; decrypted by systemd into the service (`ImportCredential=`) |
 | `/usr/share/facegate/models/*.onnx` | Detector and embedder weights | 0644 | SHA-256 pinned |
 
 No images are stored unless `privacy.snapshot_failures = true`.

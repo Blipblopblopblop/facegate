@@ -18,6 +18,12 @@ Software releases are recorded in [CHANGELOG.md](../CHANGELOG.md).
 
 | Date | Document ID | Rev | Author | Change | PR / commit |
 |---|---|---|---|---|---|
+| 2026-12-16 | FG-SEC-001 | 2.1 | @Blipblopblopblop | Touch ID rules (password after restart / 48 h / lockout), password-only enrolment prompts, template encryption done | feat/face-login |
+| 2026-12-16 | FG-SEC-002 | 1.4 | @Blipblopblopblop | T3b, T3d, T5, T9, T16 updated for encryption and password rules | feat/face-login |
+| 2026-12-16 | FG-ARC-001 | 1.4 | @Blipblopblopblop | `password_confirmed`, kde-face stack, sealed templates | feat/face-login |
+| 2026-12-16 | FG-ADR-0007 | 1.1 | @Blipblopblopblop | Lock screen uses kscreenlocker's Face method | feat/face-login |
+| 2026-12-16 | FG-INV-001 | 1.4 | @Blipblopblopblop | keygen, credential, System Settings entry, kde-face | feat/face-login |
+| 2026-12-16 | FG-USR-001, FG-USR-002 | 1.4 | @Blipblopblopblop | Hands-free lock screen, polkit, verify, password rules | feat/face-login |
 | 2026-12-16 | FG-ADR-0007 | 1.0 | @Blipblopblopblop | New: on-screen scan overlay driven by daemon events | feat/face-login |
 | 2026-12-16 | FG-IDX-001 | 1.3 | @Blipblopblopblop | Register ADR-0007 | feat/face-login |
 | 2026-12-16 | FG-ARC-001 | 1.3 | @Blipblopblopblop | `watch` IPC request, events, facegate-overlay | feat/face-login |
