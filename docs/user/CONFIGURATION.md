@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-USR-002 | 1.4 | Approved | @Blipblopblopblop | 2026-12-16 |
+| FG-USR-002 | 1.5 | Approved | @Blipblopblopblop | 2026-12-17 |
 
 File: `/etc/facegate/facegate.toml`. All keys are optional. Unknown keys are
 rejected so that typos are not silently ignored. Validate with
@@ -26,7 +26,7 @@ rejected so that typos are not silently ignored. Validate with
 | `security.require_liveness` | bool | `true` | Require the strobe liveness check (face lit by the camera's own IR emitter). Cameras that do not strobe are refused; `false` allows them with IR imaging only |
 | `security.lockout_after` | int | `5` | Failures before face auth is locked for the user |
 | `security.lockout_secs` | int | `300` | Lockout duration; typing the password also ends it |
-| `security.password_after_boot` | bool | `true` | After a restart (of the computer or the daemon), face unlock stays off for each user until they type their password once, like Touch ID |
+| `security.password_after_boot` | bool | `true` | After the computer starts, face unlock stays off for each user until they type their password once, like Touch ID. Restarting the daemon (an update) does not count: the times are kept in `/run/facegate/passwords.json` |
 | `security.password_interval_hours` | int | `48` | Require the password again after this many hours without it; `0` disables |
 | `privacy.snapshot_failures` | bool | `false` | Store images of failed attempts (biometric data) |
 | `ui.greeter_users` | list of strings | `["plasmalogin", "sddm", "gdm", "lightdm"]` | Login-screen accounts whose on-screen overlay sees every account's face scan state (never images). Empty hides the overlay on login screens |

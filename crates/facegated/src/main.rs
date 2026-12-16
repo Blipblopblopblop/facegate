@@ -210,6 +210,9 @@ fn main() -> anyhow::Result<()> {
             store::KEY_CREDENTIAL
         ),
     }
+    if let Some(run) = args.socket.parent() {
+        engine.keep_passwords_in(run.join("passwords.json"));
+    }
     let daemon = Arc::new(Daemon { engine });
 
     if args.socket.exists() {

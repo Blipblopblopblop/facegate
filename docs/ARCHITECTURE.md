@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-ARC-001 | 1.5 | Approved | @Blipblopblopblop | 2026-12-16 |
+| FG-ARC-001 | 1.6 | Approved | @Blipblopblopblop | 2026-12-17 |
 
 ## 1. Components
 
@@ -109,17 +109,30 @@ each attempt last at least 2.5 s.
 
 ### KWallet
 
-`pam_kwallet5` opens KWallet in its session hook with a key kept in the PAM
-handle as `kwallet5_key` (PBKDF2-HMAC-SHA512 of the password, 50 000 rounds,
-56 bytes, salt `~/.local/share/kwalletd/kdewallet.salt`). After a face login
-there is none. `facegate-pam wallet-enable` puts
-`-session optional pam_facegate.so kwallet` just before it in login stacks: the
-module asks the daemon (as root) for the user's wallet secret, derives the key
-the same way and stores it under that name, for face and password logins alike.
+`pam_kwallet5` keeps the typed password (the text) in the PAM handle as
+`kwallet5_key`; its session hook derives the wallet key from it
+(PBKDF2-HMAC-SHA512, 50 000 rounds, 56 bytes, salt
+`~/.local/share/kwalletd/kdewallet.salt`) and starts `ksecretd` with it. After a
+face login there is none. `facegate-pam wallet-enable` puts
+`-session optional pam_facegate.so kwallet` just before that hook in login
+stacks: the module asks the daemon (as root) for the user's wallet secret and
+stores it under that name, for face and password logins alike. The examples
+`pamtest` and `pam_kwallet_probe` check this through the real libpam.
 The wallet secret is 32 random bytes per user, created on first request and
 stored sealed with the template key (`/var/lib/facegate/wallets/<user>.sealed`).
-`facegate wallet-setup` makes it the wallet's password through KWallet's own
-dialog, then enables the line.
+The module only stores the key if it actually opens the wallet file, so a
+wallet whose password was not changed keeps opening with the typed password.
+
+`facegate wallet-setup` makes the secret the wallet's password without
+KWallet's dialog (which cannot take a key from a program): it checks the
+current password against the file, locks the wallet through the Secret Service
+(`ksecretd` saves it), stops `ksecretd`, re-encrypts the file
+(`facegate_core::kwallet::rekey`; only the Blowfish-CBC part depends on the key)
+and starts `ksecretd --pam-login` with the new key as pam_kwallet5 does, then
+enables the line. kwallet's SHA-1 checksum inside the file is SHA-1 with
+byte-reversed 32-bit words on little-endian machines (a forced "big endian"
+define in `sha1.cc`); the module reproduces it and is tested against a wallet
+written by ksecretd 6.32. `wallet-undo` goes back to the login password.
 
 ### On-screen overlay
 

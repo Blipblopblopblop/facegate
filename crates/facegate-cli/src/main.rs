@@ -11,6 +11,8 @@ use facegate_core::config::Config;
 use facegate_core::ipc::{self, Request, Response};
 use facegate_emitter::EmitterConfig;
 
+mod wallet;
+
 #[derive(Debug, Parser)]
 #[command(name = "facegate", version, about = "Face authentication for Linux")]
 struct Cli {
@@ -81,11 +83,11 @@ enum Command {
     },
     /// Make KWallet open by itself at login, after face and password logins
     /// alike: its password becomes a random key that Facegate keeps sealed to
-    /// this computer's TPM. Interactive; asks for your password.
+    /// this computer's TPM. Asks for your password.
     WalletSetup,
     /// Show the key that is your KWallet password (recovery; asks for your password).
     WalletSecret,
-    /// Undo `wallet-setup` (change the wallet password back first).
+    /// Undo `wallet-setup`: the wallet's password becomes your login password again.
     WalletUndo,
     /// Remove enrolled faces.
     Remove {
@@ -104,7 +106,10 @@ fn target_user(user: Option<String>) -> anyhow::Result<String> {
 }
 
 fn request(req: &Request, timeout: Duration) -> anyhow::Result<Response> {
-    let r = ipc::call(Path::new(ipc::DEFAULT_SOCKET), req, timeout)
+    // FACEGATE_SOCKET: development override.
+    let socket =
+        std::env::var_os("FACEGATE_SOCKET").map_or_else(|| PathBuf::from(ipc::DEFAULT_SOCKET), PathBuf::from);
+    let r = ipc::call(&socket, req, timeout)
         .context("cannot reach facegated (is it running? `systemctl status facegated`)")?;
     match r {
         Response::Denied { reason } | Response::Error { reason } => anyhow::bail!("{reason}"),
@@ -221,89 +226,6 @@ fn emitter_configure(device: Option<PathBuf>, out: &Path) -> anyhow::Result<()> 
         cfg.control,
         path.display()
     );
-    Ok(())
-}
-
-/// Ask the daemon for the wallet secret (polkit asks for the password).
-fn wallet_secret() -> anyhow::Result<String> {
-    let user = target_user(None)?;
-    // Long timeout: polkit waits for the password.
-    match request(&Request::WalletSecret { user }, Duration::from_secs(120))? {
-        Response::Secret { secret } => Ok(secret.0),
-        Response::Unavailable { reason } => anyhow::bail!("{reason}"),
-        other => anyhow::bail!("unexpected reply: {other:?}"),
-    }
-}
-
-fn ask(question: &str) -> bool {
-    use std::io::Write as _;
-    print!("{question} [y/N] ");
-    let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    std::io::stdin().read_line(&mut line).is_ok() && matches!(line.trim(), "y" | "Y" | "yes")
-}
-
-fn run_ok(program: &str, args: &[&str]) -> bool {
-    std::process::Command::new(program).args(args).status().is_ok_and(|s| s.success())
-}
-
-fn wallet_setup() -> anyhow::Result<()> {
-    let home = std::env::var_os("HOME").context("HOME is not set")?;
-    let salt = Path::new(&home).join(".local/share/kwalletd/kdewallet.salt");
-    anyhow::ensure!(
-        salt.exists(),
-        "no PAM-unlocked KWallet found ({}); log in once with your password first",
-        salt.display()
-    );
-    println!(
-        "Your wallet's password will become a random key that Facegate keeps sealed to this\n\
-         computer's TPM. At every login (face or password) Facegate hands it to KWallet, so\n\
-         the wallet opens by itself.\n"
-    );
-    let secret = wallet_secret()?;
-    let copied = run_ok("wl-copy", &[&secret]);
-    println!("New wallet password (keep a copy somewhere safe; `facegate wallet-secret` shows it again):\n");
-    println!("    {secret}\n");
-    println!(
-        "A KWallet dialog opens now. Enter your current wallet password, then {} the key above\n\
-         as the new password (twice).",
-        if copied { "paste (Ctrl+V)" } else { "type" }
-    );
-    let args = [
-        "org.kde.kwalletd6",
-        "/modules/kwalletd6",
-        "org.kde.KWallet.changePassword",
-        "kdewallet",
-        "0",
-        "facegate",
-    ];
-    if !run_ok("qdbus6", &args) {
-        println!("(Could not open the dialog; use KWallet Manager → Change Password.)");
-    }
-    let changed = ask("Did KWallet accept the new password?");
-    if copied {
-        run_ok("wl-copy", &["--clear"]);
-    }
-    anyhow::ensure!(changed, "nothing changed; run `facegate wallet-setup` again when ready");
-    anyhow::ensure!(
-        run_ok("pkexec", &["/usr/bin/facegate-pam", "wallet-enable"]),
-        "could not update the login PAM stack (facegate-pam wallet-enable)"
-    );
-    println!("Done. From the next login on, KWallet opens by itself.");
-    Ok(())
-}
-
-fn wallet_undo() -> anyhow::Result<()> {
-    println!(
-        "First change the wallet password back to your login password (KWallet Manager →\n\
-         Change Password; `facegate wallet-secret` shows the current one)."
-    );
-    anyhow::ensure!(ask("Done that?"), "nothing changed");
-    anyhow::ensure!(
-        run_ok("pkexec", &["/usr/bin/facegate-pam", "wallet-disable"]),
-        "facegate-pam wallet-disable failed"
-    );
-    println!("Done. KWallet opens with your login password again (password logins only).");
     Ok(())
 }
 
@@ -530,9 +452,9 @@ fn main() -> ExitCode {
         Command::List { user } => list(user),
         Command::Remove { user, id } => remove(user, id),
         Command::Verify { reason } => verify(reason.as_deref()),
-        Command::WalletSetup => wallet_setup(),
-        Command::WalletSecret => wallet_secret().map(|s| println!("{s}")),
-        Command::WalletUndo => wallet_undo(),
+        Command::WalletSetup => wallet::setup(),
+        Command::WalletSecret => wallet::secret().map(|s| println!("{s}")),
+        Command::WalletUndo => wallet::undo(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

@@ -60,8 +60,11 @@ pub struct Engine {
     /// Serialises camera use: one attempt at a time.
     camera: Mutex<Option<Choice>>,
     lockouts: Mutex<HashMap<String, Lockout>>,
-    /// When each user last authenticated without their face (password), since the daemon started.
+    /// When each user last authenticated without their face (password), since boot.
     passwords: Mutex<HashMap<String, Instant>>,
+    /// Copy of `passwords` in /run, so a daemon restart (an update) is not a
+    /// restart of the computer; a reboot clears it.
+    password_file: Option<PathBuf>,
     /// Users with an enrolment authorisation (polkit) in progress: their polkit
     /// prompt must be answered with the password, never the face.
     password_only: Mutex<HashSet<String>>,
@@ -215,6 +218,7 @@ impl Engine {
             camera: Mutex::new(None),
             lockouts: Mutex::new(HashMap::new()),
             passwords: Mutex::new(HashMap::new()),
+            password_file: None,
             password_only: Mutex::new(HashSet::new()),
             strobe: StrobePolicy::default(),
             bus: Bus::default(),
@@ -431,8 +435,62 @@ impl Engine {
     }
 
     /// The user proved themself another way (password): re-arm face authentication.
+    /// Keep the password times in `path` (under /run) and load the ones there.
+    pub fn keep_passwords_in(&mut self, path: PathBuf) {
+        let now = std::time::SystemTime::now();
+        let saved: HashMap<String, u64> =
+            std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut map = self.passwords.lock().unwrap_or_else(|e| e.into_inner());
+        for (user, at) in saved {
+            let at = std::time::UNIX_EPOCH + Duration::from_secs(at);
+            let age = now.duration_since(at).unwrap_or_default();
+            if let Some(t) = Instant::now().checked_sub(age) {
+                map.insert(user, t);
+            }
+        }
+        if !map.is_empty() {
+            info!(users = map.len(), "passwords typed since boot remembered");
+        }
+        drop(map);
+        self.password_file = Some(path);
+    }
+
+    fn save_passwords(&self, map: &HashMap<String, Instant>) {
+        let Some(path) = &self.password_file else { return };
+        let now = std::time::SystemTime::now();
+        let saved: HashMap<&str, u64> = map
+            .iter()
+            .filter_map(|(user, t)| {
+                let at = now.checked_sub(t.elapsed())?.duration_since(std::time::UNIX_EPOCH).ok()?;
+                Some((user.as_str(), at.as_secs()))
+            })
+            .collect();
+        let tmp = path.with_extension("tmp");
+        let written = serde_json::to_vec(&saved)
+            .map_err(std::io::Error::other)
+            .and_then(|json| {
+                use std::io::Write as _;
+                use std::os::unix::fs::OpenOptionsExt as _;
+                let mut f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(&tmp)?;
+                f.write_all(&json)
+            })
+            .and_then(|()| std::fs::rename(&tmp, path));
+        if let Err(e) = written {
+            warn!(error = %e, path = %path.display(), "cannot save password times");
+        }
+    }
+
     pub fn password_confirmed(&self, user: &str) -> Response {
-        self.passwords.lock().unwrap_or_else(|e| e.into_inner()).insert(user.to_owned(), Instant::now());
+        {
+            let mut map = self.passwords.lock().unwrap_or_else(|e| e.into_inner());
+            map.insert(user.to_owned(), Instant::now());
+            self.save_passwords(&map);
+        }
         let cleared = self.lockouts.lock().unwrap_or_else(|e| e.into_inner()).remove(user).is_some();
         info!(user, cleared_lockout = cleared, "password confirmed");
         Response::Done
@@ -779,6 +837,22 @@ mod tests {
         let mut relaxed = Config::default();
         relaxed.security.password_after_boot = false;
         assert!(engine(relaxed).password_needed("ali").is_none());
+    }
+
+    #[test]
+    fn password_times_survive_a_daemon_restart() {
+        let dir = std::env::temp_dir().join(format!("facegate-pw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("passwords.json");
+        let mut e = engine(Config::default());
+        e.keep_passwords_in(file.clone());
+        e.password_confirmed("ali");
+        let mut again = engine(Config::default());
+        assert!(again.password_needed("ali").is_some(), "nothing loaded yet");
+        again.keep_passwords_in(file);
+        assert!(again.password_needed("ali").is_none());
+        assert!(again.password_needed("bob").is_some());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

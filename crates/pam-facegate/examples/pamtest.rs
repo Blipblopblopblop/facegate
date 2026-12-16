@@ -6,6 +6,9 @@
 //! With a third argument it first switches PAM_USER to that account, as sudo
 //! does with its target user.
 //!
+//! With PAMTEST_SESSION=1 it then opens and closes a session (see the
+//! `pam_kwallet_probe` example module).
+//!
 //! Usage (as root): `pamtest <service> <user> [setcred-user]`
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -27,6 +30,8 @@ unsafe extern "C" {
     fn pam_authenticate(h: *mut c_void, flags: c_int) -> c_int;
     fn pam_setcred(h: *mut c_void, flags: c_int) -> c_int;
     fn pam_set_item(h: *mut c_void, item: c_int, value: *const c_void) -> c_int;
+    fn pam_open_session(h: *mut c_void, flags: c_int) -> c_int;
+    fn pam_close_session(h: *mut c_void, flags: c_int) -> c_int;
     fn pam_strerror(h: *mut c_void, err: c_int) -> *const c_char;
     fn pam_end(h: *mut c_void, status: c_int) -> c_int;
 }
@@ -56,6 +61,15 @@ extern "C" fn no_conv(n: c_int, m: *mut *const c_void, r: *mut *mut c_void, _a: 
     // SAFETY: `r` is valid for writes; no responses are returned.
     unsafe { *r = std::ptr::null_mut() };
     0
+}
+
+/// Open and close a session (a probe module in the stack reports what it sees).
+fn session(h: *mut c_void) {
+    // SAFETY: live handle.
+    let rc = unsafe { pam_open_session(h, 0) };
+    println!("pam_open_session: {rc}");
+    // SAFETY: live handle.
+    unsafe { pam_close_session(h, 0) };
 }
 
 fn main() {
@@ -88,6 +102,9 @@ fn main() {
         // SAFETY: live handle; PAM_ESTABLISH_CRED = 0x2.
         let cr = unsafe { pam_setcred(h, 0x2) };
         println!("pam_setcred: {cr}");
+        if std::env::var_os("PAMTEST_SESSION").is_some() {
+            session(h);
+        }
     }
     // SAFETY: ends the handle exactly once.
     unsafe { pam_end(h, rc) };

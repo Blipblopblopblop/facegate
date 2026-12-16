@@ -18,6 +18,11 @@ Software releases are recorded in [CHANGELOG.md](../CHANGELOG.md).
 
 | Date | Document ID | Rev | Author | Change | PR / commit |
 |---|---|---|---|---|---|
+| 2026-12-17 | FG-ARC-001 | 1.6 | @Blipblopblopblop | Wallet re-encryption, fail-safe login hook | feat/face-login |
+| 2026-12-17 | FG-SEC-002 | 1.6 | @Blipblopblopblop | T9d wallet backup | feat/face-login |
+| 2026-12-17 | FG-INV-001 | 1.6 | @Blipblopblopblop | sha1, rustix, Blowfish tables | feat/face-login |
+| 2026-12-17 | FG-USR-001 | 1.6 | @Blipblopblopblop | Automatic `wallet-setup` | feat/face-login |
+| 2026-12-17 | FG-USR-002 | 1.5 | @Blipblopblopblop | `password_after_boot` survives daemon restarts | feat/face-login |
 | 2026-12-16 | FG-ARC-001 | 1.5 | @Blipblopblopblop | KWallet key hand-over, `wallet_secret` | feat/face-login |
 | 2026-12-16 | FG-SEC-001 | 2.2 | @Blipblopblopblop | SP-6c KWallet | feat/face-login |
 | 2026-12-16 | FG-SEC-002 | 1.5 | @Blipblopblopblop | T9b, T9c | feat/face-login |

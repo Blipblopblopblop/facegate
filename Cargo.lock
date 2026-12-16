@@ -853,6 +853,7 @@ dependencies = [
  "facegate-camera",
  "facegate-core",
  "facegate-emitter",
+ "rustix 1.1.6",
  "serde_json",
  "toml",
 ]
@@ -864,8 +865,11 @@ dependencies = [
  "base64",
  "chacha20poly1305",
  "getrandom 0.4.4",
+ "pbkdf2",
  "serde",
  "serde_json",
+ "sha1",
+ "sha2",
  "thiserror 2.0.21",
  "toml",
 ]
@@ -1555,8 +1559,6 @@ version = "0.2.0"
 dependencies = [
  "facegate-core",
  "libc",
- "pbkdf2",
- "sha2",
 ]
 
 [[package]]
@@ -2096,6 +2098,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bf41e0cfaf7226dca15e8197172c295a782857fcb97fad1808a166870dee75a3"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "digest",
 ]
 
 [[package]]

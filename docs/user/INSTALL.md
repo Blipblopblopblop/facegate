@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-USR-001 | 1.5 | Approved | @Blipblopblopblop | 2026-12-16 |
+| FG-USR-001 | 1.6 | Approved | @Blipblopblopblop | 2026-12-17 |
 
 > **Status:** v0.2 works end to end on verified hardware (see
 > [HARDWARE.md](../HARDWARE.md)). It rejects screens and video replays, but a
@@ -131,11 +131,14 @@ screen** shows its own Face progress instead (Plasma hides other windows there).
 asks for it once. To make it open by itself, like the Mac keychain:
 
 ```sh
-facegate wallet-setup     # asks for your password, then opens KWallet's change-password dialog
+facegate wallet-setup     # asks for your password (polkit) and your current wallet password
 ```
 
 Your wallet's password becomes a random key that Facegate keeps sealed to this
 computer's TPM; at every login (face or password) Facegate gives it to KWallet.
+The wallet is re-encrypted in place (the old file is kept next to it as
+`kdewallet.kwl.facegate-backup-<time>`, still opened by the old password: delete
+it once all is well) and reopened straight away, without a prompt.
 `facegate wallet-secret` shows the key (keep a copy: if the TPM is cleared or
 the disk moves to another computer, you need it to open the wallet), and
 `facegate wallet-undo` goes back. GNOME Keyring is not covered.

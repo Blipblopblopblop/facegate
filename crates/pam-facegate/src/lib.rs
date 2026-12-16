@@ -363,41 +363,20 @@ pub unsafe extern "C" fn pam_sm_authenticate(
 }
 
 pub mod kwallet {
-    //! Hand KWallet its key at login, in place of the login password.
+    //! Hand KWallet its password at login, in place of the login password.
     //!
-    //! `pam_kwallet5` opens the wallet in its session hook with a 56-byte key
-    //! it keeps in the PAM handle as data `kwallet5_key`: PBKDF2-HMAC-SHA512 of
-    //! the password, 50 000 rounds, salted with `~/.local/share/kwalletd/kdewallet.salt`
-    //! (kwallet-pam `kwallet_hash`). After a face login it has no password and
-    //! no key. This module, placed just before it, puts the key derived from
-    //! the user's Facegate wallet secret there instead, for face and password
-    //! logins alike; the wallet's password is that secret (`facegate wallet-setup`).
+    //! `pam_kwallet5` keeps the typed password (the text, NUL-terminated,
+    //! malloc'd) in the PAM handle as data `kwallet5_key`; its session hook
+    //! derives the wallet key from it (see [`facegate_core::kwallet`]) and
+    //! opens the wallet. After a face login there is no password. This module,
+    //! placed just before that hook, puts the user's Facegate wallet secret
+    //! there instead, for face and password logins alike; the wallet's
+    //! password is that secret (`facegate wallet-setup`).
 
-    use std::path::{Path, PathBuf};
+    pub use facegate_core::kwallet::{derive, opens, read_salt, wallet_path};
 
-    /// `KWALLET_PAM_KEYSIZE`, `KWALLET_PAM_SALTSIZE`, `KWALLET_PAM_ITERATIONS`.
-    pub const KEY_LEN: usize = 56;
-    pub const SALT_LEN: usize = 56;
-    pub const ROUNDS: u32 = 50_000;
     /// PAM data name used by pam_kwallet5.
     pub const DATA_NAME: &std::ffi::CStr = c"kwallet5_key";
-
-    /// The key pam_kwallet5 would derive from `secret` typed as the password.
-    pub fn derive(secret: &[u8], salt: &[u8]) -> [u8; KEY_LEN] {
-        let mut key = [0u8; KEY_LEN];
-        pbkdf2::pbkdf2_hmac::<sha2::Sha512>(secret, salt, ROUNDS, &mut key);
-        key
-    }
-
-    /// `~/.local/share/kwalletd/kdewallet.salt` for a home directory.
-    pub fn salt_path(home: &Path) -> PathBuf {
-        home.join(".local/share/kwalletd/kdewallet.salt")
-    }
-
-    /// The salt, if the user has a wallet that pam_kwallet5 already salted.
-    pub fn read_salt(home: &Path) -> Option<Vec<u8>> {
-        std::fs::read(salt_path(home)).ok().filter(|s| s.len() == SALT_LEN)
-    }
 }
 
 /// Home directory of a user, via `getpwnam_r`.
@@ -418,12 +397,13 @@ fn home_of(user: &str) -> Option<std::path::PathBuf> {
     Some(std::ffi::OsStr::from_bytes(dir.to_bytes()).into())
 }
 
-/// Frees a `kwallet5_key` buffer (after wiping it) when the handle ends.
+/// Frees a `kwallet5_key` string (after wiping it) when the handle ends.
 unsafe extern "C" fn free_key(_pamh: *mut PamHandle, data: *mut c_void, _status: c_int) {
     if !data.is_null() {
-        // SAFETY: `data` is the KEY_LEN-byte malloc'd buffer from `open_session`.
+        // SAFETY: `data` is the NUL-terminated malloc'd string from `open_session`.
         unsafe {
-            std::ptr::write_bytes(data.cast::<u8>(), 0, kwallet::KEY_LEN);
+            let len = libc::strlen(data.cast());
+            std::ptr::write_bytes(data.cast::<u8>(), 0, len);
             libc::free(data);
         }
     }
@@ -437,7 +417,10 @@ unsafe fn open_session(pamh: *mut PamHandle, options: Options) {
     }
     // SAFETY: forwarded caller contract.
     let Some(user) = (unsafe { get_string_item(pamh, PAM_USER) }) else { return };
-    let Some(salt) = home_of(&user).and_then(|h| kwallet::read_salt(&h)) else { return };
+    let Some(home) = home_of(&user) else { return };
+    let Some(salt) = kwallet::read_salt(&home) else { return };
+    // Only a wallet set up with `facegate wallet-setup` (at least a file to check).
+    let Ok(file) = std::fs::read(kwallet::wallet_path(&home)) else { return };
     let req = Request::WalletSecret { user };
     let Ok(Response::Secret { secret }) =
         ipc::call(Path::new(ipc::DEFAULT_SOCKET), &req, Duration::from_secs(2))
@@ -445,16 +428,26 @@ unsafe fn open_session(pamh: *mut PamHandle, options: Options) {
         return;
     };
     let mut key = kwallet::derive(secret.0.as_bytes(), &salt);
+    // Never replace a working password (typed at login) with one that does
+    // not open this wallet, for example when its password was not changed.
+    let opens = kwallet::opens(&file, &key).unwrap_or(false);
+    key.fill(0);
+    if !opens || secret.0.as_bytes().contains(&0) {
+        return;
+    }
+    let len = secret.0.len();
     // SAFETY: plain allocation; checked for null below.
-    let buf = unsafe { libc::malloc(kwallet::KEY_LEN) }.cast::<u8>();
+    let buf = unsafe { libc::malloc(len + 1) }.cast::<u8>();
     if !buf.is_null() {
-        // SAFETY: `buf` holds KEY_LEN bytes; PAM owns it from here and frees it with `free_key`.
+        // SAFETY: `buf` holds len + 1 bytes: the secret and a NUL. PAM owns it
+        // from here (replacing, and freeing, pam_kwallet5's copy of the typed
+        // password) and frees it with `free_key`.
         unsafe {
-            std::ptr::copy_nonoverlapping(key.as_ptr(), buf, kwallet::KEY_LEN);
+            std::ptr::copy_nonoverlapping(secret.0.as_ptr(), buf, len);
+            *buf.add(len) = 0;
             pam_set_data(pamh, kwallet::DATA_NAME.as_ptr(), buf.cast(), Some(free_key));
         }
     }
-    key.fill(0);
 }
 
 /// PAM entry point: open session (only does something with the `kwallet` option).
@@ -549,21 +542,6 @@ mod tests {
         assert!(grants_credentials(PAM_ESTABLISH_CRED));
         assert!(grants_credentials(PAM_REFRESH_CRED | 0x8000));
         assert!(!grants_credentials(0x4), "PAM_DELETE_CRED");
-    }
-
-    #[test]
-    fn kwallet_key_derivation_is_pbkdf2_sha512() {
-        // Known answer for PBKDF2-HMAC-SHA512 ("password", "salt", 1 round).
-        let mut one = [0u8; 64];
-        pbkdf2::pbkdf2_hmac::<sha2::Sha512>(b"password", b"salt", 1, &mut one);
-        assert_eq!(one[..8], [0x86, 0x7f, 0x70, 0xcf, 0x1a, 0xde, 0x02, 0xcf]);
-        let a = kwallet::derive(b"secret", &[1; kwallet::SALT_LEN]);
-        assert_eq!(a.len(), 56);
-        assert_ne!(a, kwallet::derive(b"secret", &[2; kwallet::SALT_LEN]));
-        assert_eq!(
-            kwallet::salt_path(Path::new("/home/x")),
-            Path::new("/home/x/.local/share/kwalletd/kdewallet.salt")
-        );
     }
 
     #[test]
