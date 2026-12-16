@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-USR-001 | 1.4 | Approved | @Blipblopblopblop | 2026-12-16 |
+| FG-USR-001 | 1.5 | Approved | @Blipblopblopblop | 2026-12-16 |
 
 > **Status:** v0.2 works end to end on verified hardware (see
 > [HARDWARE.md](../HARDWARE.md)). It rejects screens and video replays, but a
@@ -127,8 +127,18 @@ it off with `systemctl --user mask facegate-overlay` (and for the login
 screen, remove `plasmalogin` from `ui.greeter_users`). The KDE **lock
 screen** shows its own Face progress instead (Plasma hides other windows there).
 
-KWallet and GNOME Keyring are encrypted with your password, so after a face
-login they will ask for it once.
+**KWallet** normally opens with your login password, so after a face login it
+asks for it once. To make it open by itself, like the Mac keychain:
+
+```sh
+facegate wallet-setup     # asks for your password, then opens KWallet's change-password dialog
+```
+
+Your wallet's password becomes a random key that Facegate keeps sealed to this
+computer's TPM; at every login (face or password) Facegate gives it to KWallet.
+`facegate wallet-secret` shows the key (keep a copy: if the TPM is cleared or
+the disk moves to another computer, you need it to open the wallet), and
+`facegate wallet-undo` goes back. GNOME Keyring is not covered.
 
 `facegate-pam disable <service>` undoes the change exactly. Keep a root shell
 open the first time you edit PAM.

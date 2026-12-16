@@ -2,7 +2,11 @@
 //! like a display manager does. Answers no prompts, so only non-interactive
 //! modules (such as pam_facegate) can succeed.
 //!
-//! Usage (as root): `pamtest <service> <user>`
+//! On success it calls `pam_setcred(PAM_ESTABLISH_CRED)` as applications do.
+//! With a third argument it first switches PAM_USER to that account, as sudo
+//! does with its target user.
+//!
+//! Usage (as root): `pamtest <service> <user> [setcred-user]`
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 
@@ -21,6 +25,8 @@ unsafe extern "C" {
         h: *mut *mut c_void,
     ) -> c_int;
     fn pam_authenticate(h: *mut c_void, flags: c_int) -> c_int;
+    fn pam_setcred(h: *mut c_void, flags: c_int) -> c_int;
+    fn pam_set_item(h: *mut c_void, item: c_int, value: *const c_void) -> c_int;
     fn pam_strerror(h: *mut c_void, err: c_int) -> *const c_char;
     fn pam_end(h: *mut c_void, status: c_int) -> c_int;
 }
@@ -54,9 +60,13 @@ extern "C" fn no_conv(n: c_int, m: *mut *const c_void, r: *mut *mut c_void, _a: 
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let [_, service, user] = args.as_slice() else {
-        eprintln!("usage: pamtest <service> <user>");
-        std::process::exit(2);
+    let (service, user, cred_user) = match args.as_slice() {
+        [_, s, u] => (s, u, None),
+        [_, s, u, c] => (s, u, Some(CString::new(c.as_str()).unwrap())),
+        _ => {
+            eprintln!("usage: pamtest <service> <user> [setcred-user]");
+            std::process::exit(2);
+        }
     };
     let (service, user) = (CString::new(service.as_str()).unwrap(), CString::new(user.as_str()).unwrap());
     let conv = PamConv { conv: no_conv, appdata: std::ptr::null_mut() };
@@ -70,6 +80,15 @@ fn main() {
     // SAFETY: pam_strerror returns a static string for the handle.
     let msg = unsafe { CStr::from_ptr(pam_strerror(h, rc)) }.to_string_lossy();
     println!("pam_authenticate: {rc} ({msg}) after {:.2?}", started.elapsed());
+    if rc == 0 {
+        if let Some(c) = &cred_user {
+            // SAFETY: live handle; PAM_USER (2) copies the string.
+            unsafe { pam_set_item(h, 2, c.as_ptr().cast()) };
+        }
+        // SAFETY: live handle; PAM_ESTABLISH_CRED = 0x2.
+        let cr = unsafe { pam_setcred(h, 0x2) };
+        println!("pam_setcred: {cr}");
+    }
     // SAFETY: ends the handle exactly once.
     unsafe { pam_end(h, rc) };
     std::process::exit(if rc == 0 { 0 } else { 1 });

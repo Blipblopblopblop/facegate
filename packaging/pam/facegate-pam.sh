@@ -3,6 +3,7 @@
 #
 #   facegate-pam enable  <service>...   e.g. kde kde-face plasmalogin sddm sudo polkit-1
 #   facegate-pam disable <service>...
+#   facegate-pam wallet-enable | wallet-disable
 #   facegate-pam status
 #
 # Adds "-auth sufficient pam_facegate.so" as the first auth rule. "sufficient"
@@ -18,17 +19,23 @@
 # login, ...) that do not get an "optional ... report_only" line. It never
 # authenticates; it tells the daemon when the password was used, which turns
 # face unlock on after a restart (see security.password_after_boot).
+#
+# wallet-enable adds "-session optional pam_facegate.so kwallet" before
+# pam_kwallet5 in login stacks, so KWallet opens with its Facegate secret after
+# face and password logins alike. Run by `facegate wallet-setup` only after the
+# wallet's password has been changed to that secret.
 set -eu
 
 LINE='-auth      sufficient  pam_facegate.so   # added by facegate'
 REPORT='-auth      optional    pam_facegate.so report_only   # added by facegate (password report)'
+WALLET='-session   optional    pam_facegate.so kwallet   # added by facegate (wallet)'
 MARK='# added by facegate'
 CREATED='# facegate: override of vendor file, safe to delete'
 ETC=${FACEGATE_PAM_ETC:-/etc/pam.d}      # overridable for tests
 VENDOR=${FACEGATE_PAM_VENDOR:-/usr/lib/pam.d}
 LOGIN_STACKS='plasmalogin sddm login gdm-password lightdm'
 
-usage() { echo "usage: $0 enable|disable <service>... | status" >&2; exit 2; }
+usage() { echo "usage: $0 enable|disable <service>... | wallet-enable | wallet-disable | status" >&2; exit 2; }
 need_root() { [ -n "${FACEGATE_PAM_ETC:-}" ] || [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }; }
 # Service names are plain file names in /etc/pam.d (no paths, no hidden files).
 valid() {
@@ -37,9 +44,10 @@ valid() {
     esac
 }
 exists() { [ -e "$ETC/$1" ] || [ -e "$VENDOR/$1" ]; }
-# A face line (not a report line) is in the file.
-uses_face() { grep -F "$MARK" "$1" 2>/dev/null | grep -vqF 'report_only'; }
-has_report() { grep -F "$MARK" "$1" 2>/dev/null | grep -qF 'report_only'; }
+# Our lines: face lines carry the bare mark, the others "(password report)" or "(wallet)".
+uses_face() { grep -F "$MARK" "$1" 2>/dev/null | grep -vqF "$MARK ("; }
+has_report() { grep -qF "$MARK (password report)" "$1" 2>/dev/null; }
+has_wallet() { grep -qF "$MARK (wallet)" "$1" 2>/dev/null; }
 
 # Make $ETC/$1 editable: copy the vendor file if needed, back up ours once.
 prepare() {
@@ -53,18 +61,22 @@ prepare() {
     fi
 }
 
-# Insert line $2 before the first auth rule of file $1.
+# Insert line $2 before the first line of file $1 matching regex $3 (default: the first auth rule).
 insert() {
     tmp=$(mktemp)
-    awk -v line="$2" '!done && /^[[:space:]]*-?auth[[:space:]]/ { print line; done=1 } { print }
-        END { if (!done) print line }' "$1" > "$tmp"
+    awk -v line="$2" -v re="${3:-^[[:space:]]*-?auth[[:space:]]}" \
+        '!done && $0 ~ re { print line; done=1 } { print } END { if (!done) print line }' "$1" > "$tmp"
     chmod 644 "$tmp"; mv "$tmp" "$1"
 }
 
-# Remove our lines matching $2 from file $1; drop the file if we created it and nothing of ours is left.
+# Remove our lines of one kind (face | report | wallet) from file $1; drop the
+# file if we created it and nothing of ours is left.
 strip() {
     tmp=$(mktemp)
-    awk -v mark="$MARK" -v pat="$2" '!(index($0, mark) && index($0, pat))' "$1" > "$tmp"
+    awk -v mark="$MARK" -v kind="$2" '
+        { ours = index($0, mark) > 0
+          k = index($0, mark " (password report)") ? "report" : index($0, mark " (wallet)") ? "wallet" : "face" }
+        !(ours && k == kind)' "$1" > "$tmp"
     chmod 644 "$tmp"; mv "$tmp" "$1"
     if ! grep -qF "$MARK" "$1"; then
         if head -n1 "$1" | grep -qF "$CREATED"; then rm -f "$1"; else rm -f "$1.facegate-backup"; fi
@@ -85,7 +97,7 @@ enable_face() {
     fi
     prepare "$svc"
     if uses_face "$etc"; then echo "$svc: already enabled"; return; fi
-    if has_report "$etc"; then strip "$etc" report_only; prepare "$svc"; fi
+    if has_report "$etc"; then strip "$etc" report; prepare "$svc"; fi
     insert "$etc" "$LINE"
     echo "$svc: enabled ($etc)"
 }
@@ -93,7 +105,7 @@ enable_face() {
 disable_face() {
     svc=$1; etc=$ETC/$svc
     [ -e "$etc" ] && uses_face "$etc" || { echo "$svc: not enabled"; return; }
-    strip "$etc" 'pam_facegate.so'
+    strip "$etc" face
     echo "$svc: disabled"
 }
 
@@ -107,8 +119,29 @@ sync_reports() {
         if [ "$any" -eq 1 ]; then
             if ! uses_face "$etc" && ! has_report "$etc"; then prepare "$svc"; insert "$etc" "$REPORT"; fi
         elif has_report "$etc"; then
-            strip "$etc" report_only
+            strip "$etc" report
         fi
+    done
+}
+
+wallet_enable() {
+    done_any=0
+    for svc in $LOGIN_STACKS; do
+        exists "$svc" || continue
+        f=$ETC/$svc; [ -e "$f" ] || f=$VENDOR/$svc
+        grep -Eq '^[[:space:]]*-?session[[:space:]].*pam_kwallet5' "$f" || continue
+        prepare "$svc"
+        if ! has_wallet "$ETC/$svc"; then
+            insert "$ETC/$svc" "$WALLET" '^[[:space:]]*-?session[[:space:]].*pam_kwallet5'
+        fi
+        echo "$svc: wallet opens with its Facegate key"; done_any=1
+    done
+    [ "$done_any" -eq 1 ] || { echo "no login service uses pam_kwallet5" >&2; exit 1; }
+}
+
+wallet_disable() {
+    for f in "$ETC"/*; do
+        if has_wallet "$f"; then strip "$f" wallet; echo "$(basename "$f"): wallet line removed"; fi
     done
 }
 
@@ -119,6 +152,7 @@ status() {
     done
     for f in $ETC/*; do
         if has_report "$f"; then echo "password report: $(basename "$f")"; fi
+        if has_wallet "$f"; then echo "wallet key: $(basename "$f")"; fi
     done
     [ "$found" -eq 1 ] || echo "Facegate is not enabled for any PAM service"
 }
@@ -133,6 +167,8 @@ case "$cmd" in
         for s in "$@"; do "${cmd}_face" "$s"; done
         sync_reports
         ;;
+    wallet-enable) [ $# -eq 0 ] || usage; need_root; wallet_enable ;;
+    wallet-disable) [ $# -eq 0 ] || usage; need_root; wallet_disable ;;
     status) status ;;
     *) usage ;;
 esac

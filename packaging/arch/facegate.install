@@ -18,6 +18,14 @@ post_upgrade() {
 }
 
 pre_remove() {
+  if grep -qsF '# added by facegate (wallet)' /etc/pam.d/*; then
+    cat <<'MSG'
+==> KWallet was set up with Facegate (facegate wallet-setup): its password is the
+    Facegate wallet key, not your login password. Before it is gone, note it with
+    `facegate wallet-secret` or run `facegate wallet-undo`.
+MSG
+    /usr/bin/facegate-pam wallet-disable >/dev/null 2>&1 || true
+  fi
   # Remove our PAM lines so login keeps working without the module.
   for f in /etc/pam.d/*; do
     if grep -qF '# added by facegate' "$f" 2>/dev/null; then

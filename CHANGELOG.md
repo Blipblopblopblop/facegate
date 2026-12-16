@@ -8,6 +8,7 @@ tracked separately in [docs/REVISION_HISTORY.md](docs/REVISION_HISTORY.md).
 ## [Unreleased]
 
 ### Added
+- KWallet opens by itself after face and password logins (`facegate wallet-setup`, opt-in): the wallet's password becomes a random per-user key sealed with the TPM-bound template key, and a `pam_facegate.so kwallet` session line hands it to `pam_kwallet5`. `facegate wallet-secret` shows it, `facegate wallet-undo` reverts.
 - Hands-free lock screen: Plasma's built-in "Face" method (`kde-face` PAM stack, `noninteractive` module option) unlocks as soon as it recognises you, no Enter. The Face Unlock app's lock screen switch sets it up.
 - Touch ID rules: face unlock stays off after a restart until the password is typed once (`security.password_after_boot`), and after 48 hours without it (`security.password_interval_hours`); typing the password ends a lockout. The PAM module reports password logins from `pam_setcred` (new `password_confirmed` request; `report_only` lines in login stacks).
 - Template encryption at rest: XChaCha20-Poly1305 under a key sealed to the TPM2 as a systemd credential (`facegate-keygen`, `ImportCredential=`); existing files are sealed at daemon start.

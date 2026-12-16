@@ -18,6 +18,11 @@ Software releases are recorded in [CHANGELOG.md](../CHANGELOG.md).
 
 | Date | Document ID | Rev | Author | Change | PR / commit |
 |---|---|---|---|---|---|
+| 2026-12-16 | FG-ARC-001 | 1.5 | @Blipblopblopblop | KWallet key hand-over, `wallet_secret` | feat/face-login |
+| 2026-12-16 | FG-SEC-001 | 2.2 | @Blipblopblopblop | SP-6c KWallet | feat/face-login |
+| 2026-12-16 | FG-SEC-002 | 1.5 | @Blipblopblopblop | T9b, T9c | feat/face-login |
+| 2026-12-16 | FG-INV-001 | 1.5 | @Blipblopblopblop | pbkdf2, sha2 | feat/face-login |
+| 2026-12-16 | FG-USR-001 | 1.5 | @Blipblopblopblop | `facegate wallet-setup` | feat/face-login |
 | 2026-12-16 | FG-SEC-001 | 2.1 | @Blipblopblopblop | Touch ID rules (password after restart / 48 h / lockout), password-only enrolment prompts, template encryption done | feat/face-login |
 | 2026-12-16 | FG-SEC-002 | 1.4 | @Blipblopblopblop | T3b, T3d, T5, T9, T16 updated for encryption and password rules | feat/face-login |
 | 2026-12-16 | FG-ARC-001 | 1.4 | @Blipblopblopblop | `password_confirmed`, kde-face stack, sealed templates | feat/face-login |

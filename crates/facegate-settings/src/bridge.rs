@@ -88,9 +88,11 @@ fn companions(service: &str) -> &'static [&'static str] {
     if service == "kde" { &["kde-face"] } else { &[] }
 }
 
-/// Whether a PAM file uses the face (a report-only line does not count).
+/// Whether a PAM file uses the face. Our other lines (password report, wallet)
+/// carry a "(…)" suffix after the mark and do not count.
 fn uses_face(text: &str) -> bool {
-    text.lines().any(|l| l.contains(PAM_MARK) && !l.contains("report_only"))
+    let other = format!("{PAM_MARK} (");
+    text.lines().any(|l| l.contains(PAM_MARK) && !l.contains(&other))
 }
 
 /// Make the KDE lock screen offer, and start with, its "Face" method.
@@ -433,6 +435,7 @@ mod tests {
         assert!(!uses_face(
             "-auth optional pam_facegate.so report_only   # added by facegate (password report)\n"
         ));
+        assert!(!uses_face("-session optional pam_facegate.so kwallet   # added by facegate (wallet)\n"));
         assert_eq!(companions("kde"), ["kde-face"]);
     }
 

@@ -48,8 +48,9 @@ struct Daemon {
 /// Who may make a request about `user`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Access {
-    /// Root, or the user themself after polkit authorisation (own password).
-    RootOrAuthorisedSelf,
+    /// Root, or the user themself after polkit authorisation of the action
+    /// (own password; never the face).
+    RootOrAuthorisedSelf(&'static str),
     /// Root or the user themself.
     RootOrSelf,
 }
@@ -68,10 +69,10 @@ impl Daemon {
         }
         match access {
             Access::RootOrSelf => Ok(()),
-            Access::RootOrAuthorisedSelf => {
+            Access::RootOrAuthorisedSelf(action) => {
                 // The polkit prompt this triggers must be answered with the password.
                 let password_only = self.engine.password_only(user);
-                let verdict = polkit::check(peer.pid, peer.uid, polkit::ENROLL_ACTION);
+                let verdict = polkit::check(peer.pid, peer.uid, action);
                 drop(password_only);
                 match verdict {
                     Ok(true) => Ok(()),
@@ -110,7 +111,8 @@ impl Daemon {
             Request::Watch => {
                 return Response::Error { reason: "watch is a streaming request".into() };
             }
-            Request::Enroll { user, .. } => (user, Access::RootOrAuthorisedSelf),
+            Request::Enroll { user, .. } => (user, Access::RootOrAuthorisedSelf(polkit::ENROLL_ACTION)),
+            Request::WalletSecret { user } => (user, Access::RootOrAuthorisedSelf(polkit::WALLET_ACTION)),
             Request::Authenticate { user, .. }
             | Request::Remove { user, .. }
             | Request::List { user }
@@ -126,6 +128,7 @@ impl Daemon {
             Request::Remove { user, id } => self.engine.remove(user, *id),
             Request::List { user } => self.engine.list(user),
             Request::PasswordConfirmed { user } => self.engine.password_confirmed(user),
+            Request::WalletSecret { user } => self.engine.wallet_secret(user),
         }
     }
 
@@ -278,6 +281,19 @@ mod tests {
         let r = daemon()
             .handle(Request::Enroll { user: "root".into(), label: "x".into(), preview: false }, user(65534));
         assert!(matches!(r, Response::Denied { .. }));
+    }
+
+    #[test]
+    fn wallet_secret_of_another_account_is_denied() {
+        let r = daemon().handle(Request::WalletSecret { user: "root".into() }, user(65534));
+        assert!(matches!(r, Response::Denied { .. }));
+    }
+
+    #[test]
+    fn wallet_secret_needs_the_template_key() {
+        // Root may ask, but without a sealing key the secret is never created.
+        let r = daemon().handle(Request::WalletSecret { user: "nobody".into() }, user(0));
+        assert!(matches!(r, Response::Unavailable { reason } if reason.contains("facegate-keygen")));
     }
 
     #[test]

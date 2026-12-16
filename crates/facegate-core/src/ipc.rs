@@ -46,6 +46,10 @@ pub enum Request {
     /// face (normally the password). Re-enables face authentication after a
     /// restart, the password interval, or a lockout (root or the user).
     PasswordConfirmed { user: String },
+    /// The secret that is `user`'s KWallet password (created on first request).
+    /// Root (the login screen's PAM session), or the user after polkit
+    /// authorisation with their password (to set the wallet up, or recover it).
+    WalletSecret { user: String },
     /// Subscribe to [`Event`]s (anyone; each watcher only sees what concerns it).
     /// The daemon answers with an endless stream of `event` messages.
     Watch,
@@ -70,6 +74,17 @@ impl Preview {
         use base64::Engine as _;
         let v = base64::engine::general_purpose::STANDARD.decode(&self.data).ok()?;
         (v.len() == self.width as usize * self.height as usize).then_some(v)
+    }
+}
+
+/// A secret string that never shows up in `Debug` output (logs).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(…)")
     }
 }
 
@@ -115,6 +130,10 @@ pub enum Response {
     },
     /// The request was carried out (no data to return).
     Done,
+    /// Answer to `wallet_secret`.
+    Secret {
+        secret: Secret,
+    },
     /// Faces were removed.
     Removed {
         count: usize,
@@ -328,6 +347,13 @@ mod tests {
             serde_json::from_str::<Request>(old).unwrap(),
             Request::Enroll { user: "a".into(), label: "b".into(), preview: false }
         );
+    }
+
+    #[test]
+    fn secrets_are_not_logged() {
+        let r = Response::Secret { secret: Secret("hunter2".into()) };
+        assert!(!format!("{r:?}").contains("hunter2"));
+        assert_eq!(serde_json::to_string(&r).unwrap(), r#"{"type":"secret","secret":"hunter2"}"#);
     }
 
     #[test]

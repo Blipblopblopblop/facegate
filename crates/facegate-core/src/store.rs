@@ -93,26 +93,38 @@ struct Sealed {
     ciphertext: String,
 }
 
-/// Associated data: a file only opens as the user it was written for.
-fn aad(user: &str) -> Vec<u8> {
-    format!("facegate-templates-v1:{user}").into_bytes()
+/// What a sealed file holds; part of the associated data, so a file of one
+/// kind never opens as another.
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    Templates,
+    WalletSecret,
 }
 
-fn seal(key: &SealKey, user: &str, plain: &[u8]) -> std::result::Result<Vec<u8>, String> {
+/// Associated data: a file only opens as the kind and user it was written for.
+fn aad(kind: Kind, user: &str) -> Vec<u8> {
+    let label = match kind {
+        Kind::Templates => "facegate-templates-v1",
+        Kind::WalletSecret => "facegate-wallet-v1",
+    };
+    format!("{label}:{user}").into_bytes()
+}
+
+fn seal(key: &SealKey, kind: Kind, user: &str, plain: &[u8]) -> std::result::Result<Vec<u8>, String> {
     use base64::Engine as _;
     use chacha20poly1305::aead::{Aead as _, Payload};
     let mut nonce = [0u8; 24];
     getrandom::fill(&mut nonce).map_err(|e| format!("random nonce: {e}"))?;
     let ct = key
         .cipher()
-        .encrypt(&nonce.into(), Payload { msg: plain, aad: &aad(user) })
+        .encrypt(&nonce.into(), Payload { msg: plain, aad: &aad(kind, user) })
         .map_err(|_| "encryption failed".to_owned())?;
     let b64 = base64::engine::general_purpose::STANDARD;
     let sealed = Sealed { sealed: 1, nonce: b64.encode(nonce), ciphertext: b64.encode(ct) };
     serde_json::to_vec(&sealed).map_err(|e| e.to_string())
 }
 
-fn open(key: &SealKey, user: &str, sealed: &Sealed) -> std::result::Result<Vec<u8>, String> {
+fn open(key: &SealKey, kind: Kind, user: &str, sealed: &Sealed) -> std::result::Result<Vec<u8>, String> {
     use base64::Engine as _;
     use chacha20poly1305::aead::{Aead as _, Payload};
     if sealed.sealed != 1 {
@@ -123,7 +135,7 @@ fn open(key: &SealKey, user: &str, sealed: &Sealed) -> std::result::Result<Vec<u
     let nonce = <[u8; 24]>::try_from(nonce.as_slice()).map_err(|_| "bad nonce".to_owned())?;
     let ct = b64.decode(&sealed.ciphertext).map_err(|e| e.to_string())?;
     key.cipher()
-        .decrypt(&nonce.into(), Payload { msg: &ct, aad: &aad(user) })
+        .decrypt(&nonce.into(), Payload { msg: &ct, aad: &aad(kind, user) })
         .map_err(|_| "cannot decrypt: wrong key or damaged file (re-enrol)".to_owned())
 }
 
@@ -164,7 +176,11 @@ fn load_inner(state_dir: &Path, user: &str, key: Option<&SealKey>) -> Result<Opt
                 path: path.clone(),
                 reason: "encrypted, but the template key is not available".into(),
             })?;
-            (open(key, user, &s).map_err(|reason| Error::Sealed { path: path.clone(), reason })?, true)
+            (
+                open(key, Kind::Templates, user, &s)
+                    .map_err(|reason| Error::Sealed { path: path.clone(), reason })?,
+                true,
+            )
         }
         Err(_) => (bytes, false),
     };
@@ -175,24 +191,28 @@ fn load_inner(state_dir: &Path, user: &str, key: Option<&SealKey>) -> Result<Opt
 /// Write a user's templates atomically with mode 0600 inside a 0700 directory,
 /// sealed when `key` is given.
 pub fn save(state_dir: &Path, user: &str, store: &UserStore, key: Option<&SealKey>) -> Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-
     let path = user_path(state_dir, user)?;
     let dir = path.parent().expect("user_path has a parent");
+    let mut json =
+        serde_json::to_vec_pretty(store).map_err(|source| Error::Store { path: path.clone(), source })?;
+    if let Some(key) = key {
+        json = seal(key, Kind::Templates, user, &json)
+            .map_err(|reason| Error::Sealed { path: path.clone(), reason })?;
+    }
+    write_private(dir, &path, &format!(".{user}.json.tmp"), &json)
+}
+
+/// Create `dir` (0700) and atomically write `path` (0600) through a temporary file.
+fn write_private(dir: &Path, path: &Path, tmp_name: &str, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     let io = |path: &Path| {
         let path = path.to_path_buf();
         move |source| Error::Io { path, source }
     };
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(io(dir))?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(io(dir))?;
-
-    let tmp = dir.join(format!(".{user}.json.tmp"));
-    let mut json =
-        serde_json::to_vec_pretty(store).map_err(|source| Error::Store { path: path.clone(), source })?;
-    if let Some(key) = key {
-        json = seal(key, user, &json).map_err(|reason| Error::Sealed { path: path.clone(), reason })?;
-    }
+    let tmp = dir.join(tmp_name);
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -200,8 +220,45 @@ pub fn save(state_dir: &Path, user: &str, store: &UserStore, key: Option<&SealKe
         .mode(0o600)
         .open(&tmp)
         .map_err(io(&tmp))?;
-    f.write_all(&json).and_then(|()| f.sync_all()).map_err(io(&tmp))?;
-    std::fs::rename(&tmp, &path).map_err(io(&path))
+    f.write_all(bytes).and_then(|()| f.sync_all()).map_err(io(&tmp))?;
+    std::fs::rename(&tmp, path).map_err(io(path))
+}
+
+/// Path of a user's sealed wallet secret.
+fn wallet_path(state_dir: &Path, user: &str) -> Result<PathBuf> {
+    validate_user(user)?;
+    Ok(state_dir.join("wallets").join(format!("{user}.sealed")))
+}
+
+/// A user's KWallet secret: random, created on first use, stored sealed.
+/// It replaces the login password as the wallet's password, so the wallet
+/// opens at login whether the face or the password was used (Touch ID style).
+/// Needs a [`SealKey`]: the secret is never stored in the clear.
+pub fn wallet_secret(state_dir: &Path, user: &str, key: &SealKey) -> Result<String> {
+    use base64::Engine as _;
+    let path = wallet_path(state_dir, user)?;
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            let sealed: Sealed = serde_json::from_slice(&bytes)
+                .map_err(|source| Error::Store { path: path.clone(), source })?;
+            let plain = open(key, Kind::WalletSecret, user, &sealed)
+                .map_err(|reason| Error::Sealed { path: path.clone(), reason })?;
+            String::from_utf8(plain)
+                .map_err(|_| Error::Sealed { path, reason: "wallet secret is not text".into() })
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut raw = [0u8; 32];
+            getrandom::fill(&mut raw)
+                .map_err(|e| Error::Sealed { path: path.clone(), reason: format!("random secret: {e}") })?;
+            let secret = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw);
+            let sealed = seal(key, Kind::WalletSecret, user, secret.as_bytes())
+                .map_err(|reason| Error::Sealed { path: path.clone(), reason })?;
+            let dir = path.parent().expect("wallet_path has a parent");
+            write_private(dir, &path, &format!(".{user}.sealed.tmp"), &sealed)?;
+            Ok(secret)
+        }
+        Err(source) => Err(Error::Io { path, source }),
+    }
 }
 
 /// Seal every plain store under `state_dir`. Returns how many were sealed.
@@ -307,6 +364,22 @@ mod tests {
         assert!(matches!(load(&dir, "bob", Some(&key)), Err(Error::Sealed { .. })));
 
         assert!(SealKey::from_bytes(&[0; 16]).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn wallet_secret_is_stable_sealed_and_per_user() {
+        let dir = std::env::temp_dir().join(format!("facegate-wallet-{}", std::process::id()));
+        let key = SealKey::from_bytes(&[9; 32]).unwrap();
+        let a = wallet_secret(&dir, "alice", &key).unwrap();
+        assert_eq!(a.len(), 43);
+        assert_eq!(wallet_secret(&dir, "alice", &key).unwrap(), a, "created once");
+        assert_ne!(wallet_secret(&dir, "bob", &key).unwrap(), a);
+        let raw = std::fs::read_to_string(wallet_path(&dir, "alice").unwrap()).unwrap();
+        assert!(!raw.contains(&a));
+        // A wallet file never opens as a template store, nor for another user.
+        std::fs::copy(wallet_path(&dir, "alice").unwrap(), wallet_path(&dir, "bob").unwrap()).unwrap();
+        assert!(wallet_secret(&dir, "bob", &key).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

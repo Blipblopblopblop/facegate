@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-ARC-001 | 1.4 | Approved | @Blipblopblopblop | 2026-12-16 |
+| FG-ARC-001 | 1.5 | Approved | @Blipblopblopblop | 2026-12-16 |
 
 ## 1. Components
 
@@ -79,6 +79,7 @@ See [ADR-0002](adr/0002-daemon-and-thin-pam-module.md).
 | `{"type":"list","user":"…"}` (root or self) | `faces`, `denied` |
 | `{"type":"remove","user":"…","id":null}` (root or self) | `removed`, `error`, `denied` |
 | `{"type":"password_confirmed","user":"…"}` (root or self; sent by the PAM module from `pam_setcred` when the password, not the face, authenticated) | `done` |
+| `{"type":"wallet_secret","user":"…"}` (root, or self + polkit `…facegate.wallet`, password only) | `secret`, `unavailable` (no template key), `error`, `denied` |
 | `{"type":"watch"}` (anyone, filtered) | `event`… (keepalive every 20 s), or `denied` past 4 subscriptions per uid |
 
 `event` kinds: `auth_started`, `auth_face` (face in view or not),
@@ -105,6 +106,20 @@ The KDE lock screen's hands-free Face method runs the dedicated stack
 `kde-face` (`auth required pam_facegate.so noninteractive`); the lock screen
 retries it every second while its UI is visible, so `noninteractive` makes
 each attempt last at least 2.5 s.
+
+### KWallet
+
+`pam_kwallet5` opens KWallet in its session hook with a key kept in the PAM
+handle as `kwallet5_key` (PBKDF2-HMAC-SHA512 of the password, 50 000 rounds,
+56 bytes, salt `~/.local/share/kwalletd/kdewallet.salt`). After a face login
+there is none. `facegate-pam wallet-enable` puts
+`-session optional pam_facegate.so kwallet` just before it in login stacks: the
+module asks the daemon (as root) for the user's wallet secret, derives the key
+the same way and stores it under that name, for face and password logins alike.
+The wallet secret is 32 random bytes per user, created on first request and
+stored sealed with the template key (`/var/lib/facegate/wallets/<user>.sealed`).
+`facegate wallet-setup` makes it the wallet's password through KWallet's own
+dialog, then enables the line.
 
 ### On-screen overlay
 
@@ -141,6 +156,7 @@ PAM          facegated                camera/emitter           vision
 | `/etc/facegate/facegate.toml` | Configuration | 0644 | Optional; defaults are safe |
 | `/etc/facegate/emitters/*.toml` | Emitter controls per camera | 0644 | M1 |
 | `/var/lib/facegate/models/<user>.json` | Embeddings (biometric templates) | 0600, dir 0700 | XChaCha20-Poly1305 with the user name as associated data, when the key exists |
+| `/var/lib/facegate/wallets/<user>.sealed` | KWallet secret, sealed with the template key | 0600, dir 0700 | Only with `facegate wallet-setup` |
 | `/etc/credstore.encrypted/facegate.template-key` | Template key (systemd credential, TPM2 + host key) | 0600 | `facegate-keygen`; decrypted by systemd into the service (`ImportCredential=`) |
 | `/usr/share/facegate/models/*.onnx` | Detector and embedder weights | 0644 | SHA-256 pinned |
 

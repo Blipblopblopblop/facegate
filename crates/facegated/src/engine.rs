@@ -411,6 +411,25 @@ impl Engine {
         }
     }
 
+    /// The user's KWallet secret (see [`store::wallet_secret`]).
+    pub fn wallet_secret(&self, user: &str) -> Response {
+        let Some(key) = &self.key else {
+            return Response::Unavailable {
+                reason: "templates are not encrypted; run `sudo facegate-keygen` first".into(),
+            };
+        };
+        match store::wallet_secret(&self.state_dir, user, key) {
+            Ok(secret) => {
+                info!(user, "wallet secret handed out");
+                Response::Secret { secret: facegate_core::ipc::Secret(secret) }
+            }
+            Err(e) => {
+                warn!(user, error = %e, "wallet secret unavailable");
+                Response::Error { reason: e.to_string() }
+            }
+        }
+    }
+
     /// The user proved themself another way (password): re-arm face authentication.
     pub fn password_confirmed(&self, user: &str) -> Response {
         self.passwords.lock().unwrap_or_else(|e| e.into_inner()).insert(user.to_owned(), Instant::now());

@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-SEC-002 | 1.4 | Approved | @Blipblopblopblop | 2026-12-16 |
+| FG-SEC-002 | 1.5 | Approved | @Blipblopblopblop | 2026-12-16 |
 
 Method: STRIDE per element of the data flow in [ARCHITECTURE.md](ARCHITECTURE.md).
 Review this document for every change to the PAM module, daemon, IPC,
@@ -40,6 +40,8 @@ template store or liveness code.
 | T6 | Tampering | Malicious model weights | SHA-256 pinned weights (`fetch-models.sh`), installed root-owned read-only | Done |
 | T7 | Tampering | Path traversal through the user name (`../`) | Strict user name validation before any path is built | Done |
 | T8 | Repudiation | No record of who unlocked what | Structured journald log per attempt (no biometrics) | Basic logging done; structured in M4 |
+| T9b | Information disclosure | Wallet secret obtained to open someone's KWallet | Sealed at rest with the TPM-bound key; handed only to root (the login PAM session) or to the user after polkit with the password (the face is refused for that prompt); never logged | Done |
+| T9c | Elevation of privilege | Face spoof at the login screen now also opens KWallet | Inherent to Touch ID style unlock; same bar as the session itself, plus the password rules (restart, 48 h, lockout) | Accepted risk |
 | T9 | Information disclosure | Template theft enables cross-system matching | Encryption at rest; key is a systemd credential sealed to the TPM2 and host key | Done (with `facegate-keygen`) |
 | T10 | Information disclosure | Snapshots leak images | Off by default; 0600; rotation | Default done |
 | T11 | Denial of service | Camera hangs and blocks login | Timeouts on attempts and IPC; PAM falls through | Done |

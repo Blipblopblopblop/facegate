@@ -10,6 +10,8 @@ use zbus::zvariant::Value;
 
 /// Action that allows enrolling a face for the calling user.
 pub const ENROLL_ACTION: &str = "io.github.blipblopblopblop.facegate.enroll";
+/// Reveal one's own wallet secret (set-up and recovery).
+pub const WALLET_ACTION: &str = "io.github.blipblopblopblop.facegate.wallet";
 
 /// Process start time (clock ticks since boot), as polkit's `unix-process` subject requires.
 fn start_time(pid: u32) -> Option<u64> {

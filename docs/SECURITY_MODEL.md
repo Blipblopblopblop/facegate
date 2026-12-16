@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-SEC-001 | 2.1 | Approved | @Blipblopblopblop | 2026-12-16 |
+| FG-SEC-001 | 2.2 | Approved | @Blipblopblopblop | 2026-12-16 |
 
 ## 1. Position
 
@@ -53,6 +53,7 @@ when Tier C is enabled.
 | SP-4 | Minimal privileged attack surface | PAM module has no camera, model or parser code beyond 256 KiB JSON lines |
 | SP-5 | Templates are protected | 0600 root, state dir 0700; encrypted with XChaCha20-Poly1305 under a key sealed to the TPM2 (systemd credential, `facegate-keygen`), bound to the user name |
 | SP-6 | Brute-force limits | Per-user lockout after `security.lockout_after` failures, ended by time or by typing the password; face off after every restart until the password is typed, and after 48 hours without it (Touch ID rules) |
+| SP-6c | KWallet opens with a TPM-sealed key (opt-in, `facegate wallet-setup`) | Anyone who gets into the session by face also gets the wallet, as on a Mac; the key itself only leaves the daemon to root or after the password |
 | SP-6b | Adding a face needs the password | While an enrolment authorisation is pending, the daemon refuses the face for that user's polkit prompt |
 | SP-7 | Daemon containment | systemd sandbox: no network, read-only system, no capabilities, syscall filter |
 | SP-8 | Supply-chain hygiene | cargo-deny (licences, advisories, sources), Dependabot, Scorecard, signed releases (M5) |
