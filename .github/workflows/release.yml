@@ -35,7 +35,7 @@ jobs:
         run: |
           name=facegate-${GITHUB_REF_NAME#v}-x86_64-linux
           mkdir -p "dist/$name"
-          cp target/release/facegated target/release/facegate target/release/facegate-settings \
+          cp target/release/facegated target/release/facegate target/release/facegate-settings target/release/facegate-overlay \
              target/release/libpam_facegate.so "dist/$name/"
           cp -r packaging LICENSE-APACHE LICENSE-MIT README.md CHANGELOG.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"

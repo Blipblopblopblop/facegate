@@ -40,13 +40,17 @@ install:
     install -Dm755 target/release/facegated /usr/bin/facegated
     install -Dm755 target/release/facegate /usr/bin/facegate
     install -Dm755 target/release/facegate-settings /usr/bin/facegate-settings
+    install -Dm755 target/release/facegate-overlay /usr/bin/facegate-overlay
     install -Dm644 target/release/libpam_facegate.so /usr/lib/security/pam_facegate.so
     install -Dm644 packaging/systemd/facegated.service /usr/lib/systemd/system/facegated.service
+    install -Dm644 packaging/systemd/facegate-overlay.service /usr/lib/systemd/user/facegate-overlay.service
+    systemctl --global enable facegate-overlay.service
     install -Dm644 -t /usr/share/facegate/models models/face_detection_yunet_2023mar.onnx models/face_recognition_sface_2021dec.onnx
     test -e /etc/facegate/facegate.toml || install -Dm644 packaging/config/facegate.toml /etc/facegate/facegate.toml
     install -dm755 /etc/facegate/emitters
     install -Dm755 packaging/pam/facegate-pam.sh /usr/bin/facegate-pam
     install -Dm644 packaging/polkit/io.github.blipblopblopblop.facegate.policy /usr/share/polkit-1/actions/io.github.blipblopblopblop.facegate.policy
     install -Dm644 packaging/desktop/io.github.blipblopblopblop.facegate.settings.desktop /usr/share/applications/io.github.blipblopblopblop.facegate.settings.desktop
+    install -Dm644 packaging/desktop/io.github.blipblopblopblop.facegate.overlay.desktop /usr/share/applications/io.github.blipblopblopblop.facegate.overlay.desktop
     systemctl daemon-reload
     systemctl restart facegated || true

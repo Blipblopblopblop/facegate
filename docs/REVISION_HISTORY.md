@@ -18,6 +18,12 @@ Software releases are recorded in [CHANGELOG.md](../CHANGELOG.md).
 
 | Date | Document ID | Rev | Author | Change | PR / commit |
 |---|---|---|---|---|---|
+| 2026-12-16 | FG-ADR-0007 | 1.0 | @Blipblopblopblop | New: on-screen scan overlay driven by daemon events | feat/face-login |
+| 2026-12-16 | FG-IDX-001 | 1.3 | @Blipblopblopblop | Register ADR-0007 | feat/face-login |
+| 2026-12-16 | FG-ARC-001 | 1.3 | @Blipblopblopblop | `watch` IPC request, events, facegate-overlay | feat/face-login |
+| 2026-12-16 | FG-SEC-002 | 1.3 | @Blipblopblopblop | Threats T12b, T12c for event subscriptions | feat/face-login |
+| 2026-12-16 | FG-INV-001 | 1.3 | @Blipblopblopblop | facegate-overlay crate, user unit, desktop entry | feat/face-login |
+| 2026-12-16 | FG-USR-001, FG-USR-002 | 1.3 | @Blipblopblopblop | On-screen indicator; `ui.greeter_users` | feat/face-login |
 | 2026-12-09 | FG-ADR-0006 | 1.0 | @Blipblopblopblop | New: native Qt/Kirigami settings app through cxx-qt (replaces egui) | feat/face-login |
 | 2026-12-09 | FG-IDX-001 | 1.2 | @Blipblopblopblop | Register ADR-0006 | feat/face-login |
 | 2026-12-09 | FG-SEC-001 | 2.0 | @Blipblopblopblop | Strobe liveness implemented and measured; printed-photo limit and glint result documented; polkit self-enrolment | feat/face-login |

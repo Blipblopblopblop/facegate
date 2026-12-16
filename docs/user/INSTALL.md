@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-USR-001 | 1.2 | Approved | @Blipblopblopblop | 2026-12-09 |
+| FG-USR-001 | 1.3 | Approved | @Blipblopblopblop | 2026-12-16 |
 
 > **Status:** v0.2 works end to end on verified hardware (see
 > [HARDWARE.md](../HARDWARE.md)). It rejects screens and video replays, but a
@@ -75,7 +75,9 @@ facegate list
 ```
 
 Enrolment always asks for the account's own password, so nobody at your
-unlocked session can add their face to your account.
+unlocked session can add their face to your account. When you enrol from a
+terminal, a panel with the camera picture and progress ring also appears in
+the middle of the screen (press Ctrl+C in the terminal to cancel).
 
 ## 4. Turn it on for logins
 
@@ -93,6 +95,15 @@ facegate-pam status
 **How to log in:** on the login or lock screen, look at the camera and press
 **Enter with the password field empty**. "Looking for your face…" appears; if
 your face isn't recognised within about 4 seconds, type your password as usual.
+
+While the camera looks for you, a Face ID style indicator appears at the top
+of the screen: on the login screen, for `sudo`, for polkit prompts and in the
+Face Unlock app. It turns green with a check mark when you are recognised and
+shakes red when you are not. It is the `facegate-overlay` user service; turn
+it off with `systemctl --user mask facegate-overlay` (and for the login
+screen, remove `plasmalogin` from `ui.greeter_users`). On the KDE **lock
+screen** the indicator is not shown yet (Plasma hides all other windows
+there); the "Looking for your face…" text still is.
 
 KWallet and GNOME Keyring are encrypted with your password, so after a face
 login they will ask for it once.

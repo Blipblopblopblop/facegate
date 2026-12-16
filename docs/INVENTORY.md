@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-INV-001 | 1.2 | Approved | @Blipblopblopblop | 2026-12-09 |
+| FG-INV-001 | 1.3 | Approved | @Blipblopblopblop | 2026-12-16 |
 
 A controlled list of everything Facegate is made of, installs, stores and
 depends on. Update this document in the same pull request as any change to
@@ -21,6 +21,7 @@ these items.
 | C-07 | facegate-cli | `crates/facegate-cli` | `facegate` binary | 0.2.0 | enroll, test, list, remove, devices, emitter-probe, emitter-configure, doctor |
 | C-08 | facegate-pam | `packaging/pam/facegate-pam.sh` | `facegate-pam` script | 0.2.0 | Enable/disable per PAM service |
 | C-09 | facegate-settings | `crates/facegate-settings` | `facegate-settings` binary ("Face Unlock", Qt/Kirigami) | 0.2.0 | Enrolment with live preview, test, face list, PAM switches |
+| C-10 | facegate-overlay | `crates/facegate-overlay` | `facegate-overlay` binary (Qt Quick, layer-shell) | 0.2.0 | Face scan indicator and terminal-enrolment panel, desktop and login screen |
 
 ## 2. Installed files
 
@@ -38,6 +39,9 @@ these items.
 | F-10 | `/usr/bin/facegate-settings` | C-09 | 0755 |
 | F-11 | `/usr/share/polkit-1/actions/io.github.blipblopblopblop.facegate.policy` | `packaging/polkit/` | 0644 |
 | F-12 | `/usr/share/applications/io.github.blipblopblopblop.facegate.settings.desktop` | `packaging/desktop/` | 0644 |
+| F-13 | `/usr/bin/facegate-overlay` | C-10 | 0755 |
+| F-14 | `/usr/lib/systemd/user/facegate-overlay.service` plus links in `graphical-session.target.wants/` and `plasma-login-wayland.target.wants/` | `packaging/systemd/` | 0644 |
+| F-15 | `/usr/share/applications/io.github.blipblopblopblop.facegate.overlay.desktop` | `packaging/desktop/` | 0644 |
 
 ## 3. Configuration items
 
@@ -68,10 +72,10 @@ shipped example file parses.
 | `v4l` | V4L2 capture (build needs libclang) | MIT |
 | `zbus` | polkit `CheckAuthorization` over the system bus (daemon) | MIT |
 | `base64` | Preview images in IPC | MIT OR Apache-2.0 |
-| `cxx-qt`, `cxx-qt-lib`, `cxx-qt-lib-extras`, `cxx` | Rust ↔ Qt bridge for the settings app (ADR-0006) | MIT OR Apache-2.0 |
-| `png` | Preview frames for the settings app | MIT OR Apache-2.0 |
+| `cxx-qt`, `cxx-qt-lib`, `cxx-qt-lib-extras`, `cxx` | Rust ↔ Qt bridge for the settings app and overlay (ADR-0006, ADR-0007) | MIT OR Apache-2.0 |
+| `png` | Preview frames for the settings app and overlay | MIT OR Apache-2.0 |
 
-System libraries: `libpam` (link-time, PAM module only) and glibc or musl. The settings app links Qt 6 (Core, Gui, Qml, Quick, Widgets; LGPL-3.0, dynamically linked) and loads Kirigami, Kirigami Addons and the KDE desktop QML style (LGPL) at run time.
+System libraries: `libpam` (link-time, PAM module only) and glibc or musl. The settings app links Qt 6 (Core, Gui, Qml, Quick, Widgets; LGPL-3.0, dynamically linked) and loads Kirigami, Kirigami Addons and the KDE desktop QML style (LGPL) at run time. The overlay links Qt 6 (Core, Gui, Qml, Quick) and loads LayerShellQt (LGPL) at run time.
 The complete transitive list is checked by `cargo deny check` in CI against
 [`deny.toml`](../deny.toml).
 

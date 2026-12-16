@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-ARC-001 | 1.2 | Approved | @Blipblopblopblop | 2026-12-09 |
+| FG-ARC-001 | 1.3 | Approved | @Blipblopblopblop | 2026-12-16 |
 
 ## 1. Components
 
@@ -35,6 +35,8 @@
 | `facegated` | bin | Daemon: owns camera and templates, authorises callers, runs attempts |
 | `pam-facegate` | cdylib | `pam_facegate.so`: asks the daemon and maps answers to PAM codes |
 | `facegate-cli` | bin | `facegate`: enrolment, diagnostics, emitter tools |
+| `facegate-settings` | bin | "Face Unlock" setup app (ADR-0006) |
+| `facegate-overlay` | bin | Session agent drawing the face scan and enrolment progress on screen, also on the login screen (ADR-0007) |
 
 ## 2. Why a daemon plus a thin PAM module
 
@@ -56,7 +58,8 @@ See [ADR-0002](adr/0002-daemon-and-thin-pam-module.md).
 
 * Transport: Unix stream socket `/run/facegate/facegated.sock`, mode 0666.
 * Framing: one JSON object per line, at most 256 KiB. `enroll` streams
-  `progress` messages before its final response; every other request has
+  `progress` messages before its final response; `watch` streams `event`
+  messages for as long as the client stays connected; every other request has
   exactly one response. A client that closes the socket cancels enrolment.
 * Authorisation: the daemon reads the caller's pid and uid with `SO_PEERCRED`.
   uid 0 may ask about any user. Any other uid may only ask about its own login
@@ -75,6 +78,25 @@ See [ADR-0002](adr/0002-daemon-and-thin-pam-module.md).
 | `{"type":"enroll","user":"…","label":"…","preview":true}` (root, or self + polkit) | `progress`… then `enrolled`, `error`, `unavailable`, `denied` |
 | `{"type":"list","user":"…"}` (root or self) | `faces`, `denied` |
 | `{"type":"remove","user":"…","id":null}` (root or self) | `removed`, `error`, `denied` |
+| `{"type":"watch"}` (anyone, filtered) | `event`… (keepalive every 20 s), or `denied` past 4 subscriptions per uid |
+
+`event` kinds: `auth_started`, `auth_face` (face in view or not),
+`auth_finished` (`success` / `failure` / `unavailable` plus a short message),
+`enroll_started` (`client_ui`: the client draws its own progress),
+`enroll_progress` (with preview image), `enroll_finished`, `keepalive`. A
+subscriber receives events about its own account; root receives all; accounts
+in `ui.greeter_users` receive every account's `auth_*` events but no
+enrolment events. See [ADR-0007](adr/0007-on-screen-overlay.md).
+
+### On-screen overlay
+
+`facegate-overlay` is a systemd user service in desktop sessions
+(`graphical-session.target`) and in the Plasma Login Manager greeter session
+(`plasma-login-wayland.target`, account `plasmalogin`). It subscribes with
+`watch` and draws two Wayland layer-shell surfaces on the overlay layer, with
+no keyboard focus and an empty input region: a top-centre indicator during
+authentication and a centred panel with live preview during enrolment from a
+client without its own UI (`facegate enroll`).
 
 ## 4. Authentication sequence
 

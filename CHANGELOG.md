@@ -8,6 +8,8 @@ tracked separately in [docs/REVISION_HISTORY.md](docs/REVISION_HISTORY.md).
 ## [Unreleased]
 
 ### Added
+- On-screen face scan indicator (`facegate-overlay`, ADR-0007): a Face ID style animation at the top of the screen while the camera looks for you (login screen, sudo, polkit, the Face Unlock app's test), turning green on success and shaking red on failure; and a centred panel with live preview and progress ring when a face is enrolled from the terminal (`facegate enroll`). Runs as a systemd user service in desktop sessions and in the Plasma Login Manager greeter. Not visible on the KDE lock screen yet.
+- `watch` IPC request: the daemon streams authentication and enrolment events, filtered per subscriber; `ui.greeter_users` lists login-screen accounts allowed to see every account's scan state.
 - Working face authentication: V4L2 capture, YuNet detection, 5-point alignment, SFace embeddings on tract (pure Rust), N-consecutive-match loop with dark-frame skipping.
 - `facegate enroll | test | list | remove` over new IPC requests.
 - **Face Unlock** settings app (`facegate-settings`): native KDE app (Qt Quick + Kirigami, Rust backend through cxx-qt, ADR-0006) with a circular live preview, segmented progress ring, guidance hints, face list, test button, and switches for lock screen / login screen / sudo (via `pkexec facegate-pam`). `--screenshot <file>` renders it off-screen for documentation.

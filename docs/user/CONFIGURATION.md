@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-USR-002 | 1.2 | Approved | @Blipblopblopblop | 2026-12-09 |
+| FG-USR-002 | 1.3 | Approved | @Blipblopblopblop | 2026-12-16 |
 
 File: `/etc/facegate/facegate.toml`. All keys are optional. Unknown keys are
 rejected so that typos are not silently ignored. Validate with
@@ -27,5 +27,6 @@ rejected so that typos are not silently ignored. Validate with
 | `security.lockout_after` | int | `5` | Failures before face auth is locked for the user |
 | `security.lockout_secs` | int | `300` | Lockout duration |
 | `privacy.snapshot_failures` | bool | `false` | Store images of failed attempts (biometric data) |
+| `ui.greeter_users` | list of strings | `["plasmalogin", "sddm", "gdm", "lightdm"]` | Login-screen accounts whose on-screen overlay sees every account's face scan state (never images). Empty hides the overlay on login screens |
 
 The default threshold will be recalibrated once FAR/FRR evaluation is done (M2.4).

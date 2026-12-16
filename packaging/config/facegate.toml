@@ -27,3 +27,8 @@ lockout_secs = 300
 
 [privacy]
 snapshot_failures = false # snapshots are biometric data; keep off unless required
+
+[ui]
+# Login-screen accounts whose on-screen overlay may show the face scan
+# (state only, never images). Remove a name to hide the overlay there.
+greeter_users = ["plasmalogin", "sddm", "gdm", "lightdm"]

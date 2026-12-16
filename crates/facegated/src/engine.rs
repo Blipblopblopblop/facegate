@@ -10,12 +10,14 @@ use facegate_camera::capture::Camera;
 use facegate_core::config::{CameraPolicy, Config};
 use facegate_core::embedding::{Embedding, best_match};
 use facegate_core::frame::GrayFrame;
-use facegate_core::ipc::{FaceInfo, Preview, Response};
+use facegate_core::ipc::{Event, FaceInfo, Outcome, Preview, Response};
 use facegate_core::store::{self, FaceTemplate, UserStore};
 use facegate_emitter::EmitterConfig;
 use facegate_vision::liveness::{self, StrobeEvidence, StrobePolicy};
 use facegate_vision::{Detection, FaceSample, MODEL_ID, Pipeline};
 use tracing::{debug, info, warn};
+
+use crate::bus::Bus;
 
 /// Mean brightness below which a frame always counts as unlit (shutter closed, or emitter off in the dark).
 const DARK_FRAME: f32 = 12.0;
@@ -59,6 +61,8 @@ pub struct Engine {
     camera: Mutex<Option<Choice>>,
     lockouts: Mutex<HashMap<String, Lockout>>,
     strobe: StrobePolicy,
+    /// Progress reports for on-screen overlays.
+    pub bus: Bus,
 }
 
 /// Outcome of scanning frames for a matching face.
@@ -188,6 +192,7 @@ impl Engine {
             camera: Mutex::new(None),
             lockouts: Mutex::new(HashMap::new()),
             strobe: StrobePolicy::default(),
+            bus: Bus::default(),
         }
     }
 
@@ -272,15 +277,21 @@ impl Engine {
         session: &mut Session<'_>,
         templates: &[Embedding],
         deadline: Instant,
+        on_face: &mut dyn FnMut(bool),
     ) -> Result<Scan, Response> {
         let rec = &self.config.recognition;
         let need_live = self.config.security.require_liveness;
         let (mut streak, mut best, mut saw_face) = (0u32, f32::MIN, false);
         let (mut live, mut spoof, mut matched_not_live) = (0u32, 0u32, false);
+        let mut in_view = None;
         while Instant::now() < deadline {
             let Some(obs) = session.next()? else { continue };
             if need_live && !session.strobes() && session.lit_frames >= STROBE_GRACE_FRAMES {
                 return Ok(Scan::NoStrobe);
+            }
+            if in_view != Some(obs.sample.is_some()) {
+                in_view = Some(obs.sample.is_some());
+                on_face(obs.sample.is_some());
             }
             let Some(sample) = obs.sample else {
                 streak = 0;
@@ -384,9 +395,26 @@ impl Engine {
         };
         let mut camera = self.camera.lock().unwrap_or_else(|e| e.into_inner());
         let deadline = started + Duration::from_secs(u64::from(self.config.core.timeout_secs));
+        self.bus.emit(&Event::AuthStarted { user: user.to_owned(), service: service.to_owned() });
+        let mut on_face = |found| self.bus.emit(&Event::AuthFace { user: user.to_owned(), found });
         let scan = self.choose(&mut camera).and_then(|choice| {
             let mut session = self.open_session(pipeline, &choice)?;
-            self.scan(&mut session, &templates, deadline)
+            self.scan(&mut session, &templates, deadline, &mut on_face)
+        });
+        drop(camera);
+        let shown = match &scan {
+            Ok(Scan::Matched(_)) => (Outcome::Success, "Recognised"),
+            Ok(Scan::NoMatch(_)) => (Outcome::Failure, "Not recognised"),
+            Ok(Scan::Spoof) => (Outcome::Failure, "Liveness check failed"),
+            Ok(Scan::NoStrobe) => (Outcome::Unavailable, "IR light not detected"),
+            Ok(Scan::NoFace) => (Outcome::Unavailable, "No face seen"),
+            Ok(Scan::Dark) => (Outcome::Unavailable, "Camera is covered"),
+            Err(_) => (Outcome::Unavailable, "Camera unavailable"),
+        };
+        self.bus.emit(&Event::AuthFinished {
+            user: user.to_owned(),
+            outcome: shown.0,
+            message: shown.1.to_owned(),
         });
         let response = match scan {
             Ok(Scan::Matched(similarity)) => {
@@ -419,8 +447,49 @@ impl Engine {
     }
 
     /// Guided enrolment. `progress` receives non-final messages; if it returns
-    /// `false` (client gone), enrolment is abandoned.
+    /// `false` (client gone), enrolment is abandoned. Overlays follow along
+    /// through the event bus; `client_ui` (the client asked for previews, so it
+    /// draws its own progress) tells them they need not.
     pub fn enroll(
+        &self,
+        user: &str,
+        label: &str,
+        client_ui: bool,
+        progress: &mut dyn FnMut(Response) -> bool,
+    ) -> Response {
+        self.bus.emit(&Event::EnrollStarted { user: user.to_owned(), client_ui });
+        let mut relay = |r: Response| {
+            if let Response::Progress { done, needed, hint, preview } = &r {
+                self.bus.emit(&Event::EnrollProgress {
+                    user: user.to_owned(),
+                    done: *done,
+                    needed: *needed,
+                    hint: hint.clone(),
+                    preview: preview.clone(),
+                });
+            }
+            // The overlay needs the preview even when the client does not.
+            progress(match r {
+                Response::Progress { done, needed, hint, preview: _ } if !client_ui => {
+                    Response::Progress { done, needed, hint, preview: None }
+                }
+                r => r,
+            })
+        };
+        let want_preview = client_ui || self.bus.watches_enrolment_of(user);
+        let response = self.enroll_inner(user, label, want_preview, &mut relay);
+        let (ok, message) = match &response {
+            Response::Enrolled { .. } => (true, "Face Unlock is ready".to_owned()),
+            Response::Error { reason } | Response::Unavailable { reason } | Response::Denied { reason } => {
+                (false, reason.clone())
+            }
+            other => (false, format!("{other:?}")),
+        };
+        self.bus.emit(&Event::EnrollFinished { user: user.to_owned(), ok, message });
+        response
+    }
+
+    fn enroll_inner(
         &self,
         user: &str,
         label: &str,

@@ -17,6 +17,7 @@ pub struct Config {
     pub recognition: RecognitionConfig,
     pub security: SecurityConfig,
     pub privacy: PrivacyConfig,
+    pub ui: UiConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -115,6 +116,21 @@ impl Default for SecurityConfig {
 pub struct PrivacyConfig {
     /// Save a snapshot of failed attempts. Off by default: snapshots are biometric data.
     pub snapshot_failures: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiConfig {
+    /// Accounts that run login-screen greeters. Their overlay is shown every
+    /// account's authentication progress (never images), so the login screen
+    /// can animate the face scan. Empty disables the overlay on login screens.
+    pub greeter_users: Vec<String>,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self { greeter_users: ["plasmalogin", "sddm", "gdm", "lightdm"].map(String::from).to_vec() }
+    }
 }
 
 impl Config {

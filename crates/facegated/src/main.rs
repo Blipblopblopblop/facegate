@@ -5,6 +5,7 @@
 //! Keeping the heavy work here keeps the PAM module (which runs inside
 //! `sudo`, `login`, display managers and screen lockers) tiny.
 
+mod bus;
 mod engine;
 mod peer;
 mod polkit;
@@ -20,7 +21,7 @@ use anyhow::Context;
 use clap::Parser;
 use engine::Engine;
 use facegate_core::config::Config;
-use facegate_core::ipc::{self, Request, Response};
+use facegate_core::ipc::{self, Event, Request, Response};
 use facegate_core::store;
 use peer::Peer;
 use tracing::{debug, info, warn};
@@ -98,6 +99,9 @@ impl Daemon {
                     version: env!("CARGO_PKG_VERSION").to_owned(),
                 };
             }
+            Request::Watch => {
+                return Response::Error { reason: "watch is a streaming request".into() };
+            }
             Request::Enroll { user, .. } => (user, Access::RootOrAuthorisedSelf),
             Request::Authenticate { user, .. } | Request::Remove { user, .. } | Request::List { user } => {
                 (user, Access::RootOrSelf)
@@ -107,7 +111,7 @@ impl Daemon {
             return r;
         }
         match &request {
-            Request::Ping => unreachable!("handled above"),
+            Request::Ping | Request::Watch => unreachable!("handled above"),
             Request::Authenticate { user, service } => self.engine.authenticate(user, service),
             Request::Enroll { user, label, preview } => self.engine.enroll(user, label, *preview, progress),
             Request::Remove { user, id } => self.engine.remove(user, *id),
@@ -129,10 +133,37 @@ impl Daemon {
                 })
                 .is_ok_and(|l| (&stream).write_all(l.as_bytes()).is_ok())
         };
+        if request == Request::Watch {
+            return self.watch(peer, &send);
+        }
         let response = self.handle_stream(request, peer, &mut |r| send(&r));
         debug!(?peer, ?response, "response");
         anyhow::ensure!(send(&response), "client went away");
         Ok(())
+    }
+}
+
+impl Daemon {
+    /// Stream events to a subscriber until it goes away.
+    fn watch(&self, peer: Peer, send: &dyn Fn(&Response) -> bool) -> anyhow::Result<()> {
+        let name = peer::username(peer.uid);
+        let greeter = name.as_ref().is_some_and(|n| self.engine.config.ui.greeter_users.contains(n));
+        let Some(sub) = self.engine.bus.subscribe(bus::Viewer { uid: peer.uid, name, greeter }) else {
+            send(&Response::Denied { reason: "too many watchers for this account".into() });
+            anyhow::bail!("watch refused: too many subscriptions for uid {}", peer.uid);
+        };
+        debug!(?peer, greeter, "watcher subscribed");
+        loop {
+            let event = match sub.rx.recv_timeout(ipc::KEEPALIVE) {
+                Ok(e) => e,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Event::Keepalive,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            };
+            if !send(&Response::Event { event }) {
+                debug!(?peer, "watcher left");
+                return Ok(());
+            }
+        }
     }
 }
 

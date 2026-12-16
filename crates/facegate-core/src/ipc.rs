@@ -42,6 +42,9 @@ pub enum Request {
     Remove { user: String, id: Option<u32> },
     /// List the enrolled faces of `user` (root or the user).
     List { user: String },
+    /// Subscribe to [`Event`]s (anyone; each watcher only sees what concerns it).
+    /// The daemon answers with an endless stream of `event` messages.
+    Watch,
 }
 
 /// A small grayscale preview image (base64 of `width * height` bytes).
@@ -126,14 +129,116 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         preview: Option<Preview>,
     },
+    /// Something happened that a desktop overlay may show (answer to `watch`; more follow).
+    Event {
+        event: Event,
+    },
 }
 
 impl Response {
     /// Whether this message ends the exchange.
     pub fn is_final(&self) -> bool {
-        !matches!(self, Response::Progress { .. })
+        !matches!(self, Response::Progress { .. } | Response::Event { .. })
     }
 }
+
+/// How an authentication attempt ended, for display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// Recognised.
+    Success,
+    /// A face was seen but did not match, or liveness failed.
+    Failure,
+    /// Could not decide (no face, dark image, no camera ...); the password is next.
+    Unavailable,
+}
+
+/// A daemon activity report, streamed to `watch` subscribers. These drive the
+/// on-screen overlay (Face ID style animation) in sessions and on the login screen.
+///
+/// Events never carry biometric templates. `enroll_progress` may carry a small
+/// preview image; the daemon only sends that to the enrolled user and root.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Event {
+    /// The camera is on and an attempt for `user` began.
+    AuthStarted {
+        user: String,
+        service: String,
+    },
+    /// Whether a face is in view (sent when it changes).
+    AuthFace {
+        user: String,
+        found: bool,
+    },
+    /// The attempt ended; `message` is short and human readable.
+    AuthFinished {
+        user: String,
+        outcome: Outcome,
+        message: String,
+    },
+    /// Enrolment began. `client_ui` is true when the requesting client draws its
+    /// own progress (the settings app), so overlays need not.
+    EnrollStarted {
+        user: String,
+        client_ui: bool,
+    },
+    EnrollProgress {
+        user: String,
+        done: usize,
+        needed: usize,
+        hint: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview: Option<Preview>,
+    },
+    EnrollFinished {
+        user: String,
+        ok: bool,
+        message: String,
+    },
+    /// Sent when nothing else happened for a while, so both ends notice a dead connection.
+    Keepalive,
+}
+
+impl Event {
+    /// The account the event is about (`None` for keepalives).
+    pub fn user(&self) -> Option<&str> {
+        match self {
+            Event::AuthStarted { user, .. }
+            | Event::AuthFace { user, .. }
+            | Event::AuthFinished { user, .. }
+            | Event::EnrollStarted { user, .. }
+            | Event::EnrollProgress { user, .. }
+            | Event::EnrollFinished { user, .. } => Some(user),
+            Event::Keepalive => None,
+        }
+    }
+
+    /// Whether this is about enrolment rather than authentication.
+    pub fn is_enroll(&self) -> bool {
+        matches!(
+            self,
+            Event::EnrollStarted { .. } | Event::EnrollProgress { .. } | Event::EnrollFinished { .. }
+        )
+    }
+}
+
+/// Subscribe to daemon events and pass each one to `on_event` until it returns
+/// `false` or the connection fails. Keepalives are filtered out.
+pub fn watch(socket: &Path, mut on_event: impl FnMut(Event) -> bool) -> Result<()> {
+    // Keepalives arrive at least every [`KEEPALIVE`]; allow some slack.
+    let timeout = KEEPALIVE * 2 + Duration::from_secs(5);
+    let r = call_stream(socket, &Request::Watch, timeout, |r| match r {
+        Response::Event { event: Event::Keepalive } => true,
+        Response::Event { event } => on_event(event.clone()),
+        _ => true,
+    })?;
+    Err(Error::Ipc(format!("watch ended: {r:?}")))
+}
+
+/// Longest silence on a `watch` stream before the daemon sends a keepalive.
+pub const KEEPALIVE: Duration = Duration::from_secs(20);
 
 /// Send one request and wait for its response.
 pub fn call(socket: &Path, request: &Request, timeout: Duration) -> Result<Response> {
@@ -217,6 +322,25 @@ mod tests {
             serde_json::from_str::<Request>(old).unwrap(),
             Request::Enroll { user: "a".into(), label: "b".into(), preview: false }
         );
+    }
+
+    #[test]
+    fn event_wire_format() {
+        let e = Response::Event {
+            event: Event::AuthFinished {
+                user: "ali".into(),
+                outcome: Outcome::Success,
+                message: "ok".into(),
+            },
+        };
+        assert_eq!(
+            serde_json::to_string(&e).unwrap(),
+            r#"{"type":"event","event":{"kind":"auth_finished","user":"ali","outcome":"success","message":"ok"}}"#
+        );
+        assert!(!e.is_final());
+        assert_eq!(serde_json::to_string(&Request::Watch).unwrap(), r#"{"type":"watch"}"#);
+        assert!(Event::EnrollStarted { user: "a".into(), client_ui: false }.is_enroll());
+        assert_eq!(Event::Keepalive.user(), None);
     }
 
     #[test]

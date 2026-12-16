@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-SEC-002 | 1.2 | Approved | @Blipblopblopblop | 2026-12-09 |
+| FG-SEC-002 | 1.3 | Approved | @Blipblopblopblop | 2026-12-16 |
 
 Method: STRIDE per element of the data flow in [ARCHITECTURE.md](ARCHITECTURE.md).
 Review this document for every change to the PAM module, daemon, IPC,
@@ -43,6 +43,8 @@ template store or liveness code.
 | T10 | Information disclosure | Snapshots leak images | Off by default; 0600; rotation | Default done |
 | T11 | Denial of service | Camera hangs and blocks login | Timeouts on attempts and IPC; PAM falls through | Done |
 | T12 | Denial of service | Local flood of socket connections | Per-connection read timeout; connection cap and rate limit in M3 | Partial |
+| T12b | Denial of service | Local user holds many `watch` subscriptions (one daemon thread each) | At most 4 per uid; bounded per-subscriber queues, slow subscribers lose events instead of delaying attempts | Done |
+| T12c | Information disclosure | `watch` reveals other accounts' activity or enrolment previews | Per-subscriber filter: own account only; greeter accounts (`ui.greeter_users`) get authentication state of all accounts, never enrolment events or images | Done |
 | T13 | Denial of service | Oversized or malicious IPC message | 256 KiB line limit; serde parsing; fuzzing in M4 | Partial |
 | T14 | Elevation of privilege | Memory-safety bug in the PAM module inside `sudo` | Rust; minimal code; `catch_unwind`; few `unsafe` blocks, each with a SAFETY note | Done |
 | T15 | Elevation of privilege | Daemon compromise via a camera or model parser bug | systemd sandbox, no network, no capabilities | Done (packaging) |

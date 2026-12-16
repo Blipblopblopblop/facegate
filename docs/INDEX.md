@@ -2,7 +2,7 @@
 
 | Document ID | Revision | Status | Owner | Last updated |
 |---|---|---|---|---|
-| FG-IDX-001 | 1.2 | Approved | @Blipblopblopblop | 2026-12-09 |
+| FG-IDX-001 | 1.3 | Approved | @Blipblopblopblop | 2026-12-16 |
 
 The register of all controlled documents. Every document carries a header with
 its ID, revision and status. Changes are recorded in
@@ -80,3 +80,4 @@ REF = reference.
 | FG-ADR-0004 | [IR emitter control via UVC extension units](adr/0004-ir-emitter-uvc-xu.md) | Accepted |
 | FG-ADR-0005 | [tract (pure Rust) for inference](adr/0005-tract-inference.md) | Accepted |
 | FG-ADR-0006 | [Native Qt/Kirigami settings app through cxx-qt](adr/0006-native-qt-kirigami-settings-app.md) | Accepted |
+| FG-ADR-0007 | [On-screen scan overlay driven by daemon events](adr/0007-on-screen-overlay.md) | Accepted |
