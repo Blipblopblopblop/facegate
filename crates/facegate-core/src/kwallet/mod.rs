@@ -19,7 +19,7 @@
 //! kwallet's own Blowfish and SHA-1 are compiled with a forced "big endian"
 //! define. For Blowfish that gives the standard cipher; for SHA-1 on
 //! little-endian machines (x86, ARM) it reads every 32-bit word of the input
-//! and writes every word of the digest byte-reversed ([`kw_sha1`]).
+//! and writes every word of the digest byte-reversed (`kw_sha1`).
 
 mod tables;
 

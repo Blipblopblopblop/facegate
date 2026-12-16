@@ -1,0 +1,8 @@
+module io.github.facegate.overlay
+optional plugin io_github_facegate_overlay
+classname io_github_facegate_overlay_plugin
+typeinfo plugin.qmltypes
+prefer :/qt/qml/io/github/facegate/overlay/
+Main 1.0 qml/Main.qml
+FaceGlyph 1.0 qml/FaceGlyph.qml
+ProgressRing 1.0 qml/ProgressRing.qml

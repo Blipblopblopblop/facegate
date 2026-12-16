@@ -1,0 +1,8 @@
+module io.github.facegate
+optional plugin io_github_facegate
+classname io_github_facegate_plugin
+typeinfo plugin.qmltypes
+prefer :/qt/qml/io/github/facegate/
+Main 1.0 qml/Main.qml
+EnrollPage 1.0 qml/EnrollPage.qml
+ProgressRing 1.0 qml/ProgressRing.qml
