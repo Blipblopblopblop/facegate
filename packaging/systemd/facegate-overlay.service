@@ -7,7 +7,8 @@ Description=Facegate on-screen face scan indicator
 Documentation=https://github.com/Blipblopblopblop/facegate
 PartOf=graphical-session.target plasma-login-wayland.target
 After=graphical-session.target plasma-login-kwin_wayland.service
-ConditionEnvironment=WAYLAND_DISPLAY
+# No ConditionEnvironment=WAYLAND_DISPLAY: the login screen's KWin does not
+# export it, so facegate-overlay finds the socket itself.
 
 [Service]
 ExecStart=/usr/bin/facegate-overlay
