@@ -13,8 +13,6 @@ publish.workspace = true
 libc.workspace = true
 serde.workspace = true
 thiserror.workspace = true
-
-[dev-dependencies]
 toml.workspace = true
 
 [lints]

@@ -9,9 +9,13 @@ ExecStart=/usr/bin/facegated
 Restart=on-failure
 RuntimeDirectory=facegate
 RuntimeDirectoryMode=0755
+# Keep /run/facegate/passwords.json across restarts (a reboot clears /run).
+RuntimeDirectoryPreserve=yes
 StateDirectory=facegate
 StateDirectoryMode=0700
 ConfigurationDirectory=facegate
+# Template encryption key, decrypted by systemd (TPM2) at start; see facegate-keygen.
+ImportCredential=facegate.template-key
 
 # Camera access
 SupplementaryGroups=video

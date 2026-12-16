@@ -1,0 +1,24 @@
+[package]
+name = "facegate-overlay"
+description = "Facegate on-screen overlay: Face ID style scan animation and enrolment progress, also on the login screen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.23"
+cxx = "1"
+cxx-qt = "0.10"
+cxx-qt-lib = { version = "0.10", features = ["qt_full"] }
+facegate-core.workspace = true
+png = "0.18"
+
+[lints]
+workspace = true
+
+[build-dependencies]
+cxx-qt-build = "0.10"

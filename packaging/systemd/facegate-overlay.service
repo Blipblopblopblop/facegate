@@ -1,0 +1,20 @@
+# On-screen Face Unlock indicator. A systemd *user* unit: it runs in desktop
+# sessions (graphical-session.target) and in the Plasma Login Manager greeter
+# session (plasma-login-wayland.target, as the plasmalogin account), where it
+# animates the face scan on the login screen.
+[Unit]
+Description=Facegate on-screen face scan indicator
+Documentation=https://github.com/Blipblopblopblop/facegate
+PartOf=graphical-session.target plasma-login-wayland.target
+After=graphical-session.target plasma-login-kwin_wayland.service
+# No ConditionEnvironment=WAYLAND_DISPLAY: the login screen's KWin does not
+# export it, so facegate-overlay finds the socket itself.
+
+[Service]
+ExecStart=/usr/bin/facegate-overlay
+Restart=on-failure
+RestartSec=2
+Slice=session.slice
+
+[Install]
+WantedBy=graphical-session.target plasma-login-wayland.target

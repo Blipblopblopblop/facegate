@@ -10,6 +10,22 @@
 //! ```text
 //! auth  sufficient  pam_facegate.so
 //! ```
+//!
+//! Module options:
+//!
+//! * `noninteractive`: the stack is retried by its application without user
+//!   action (KDE lock screen `kde-face`); every attempt takes at least
+//!   [`NONINTERACTIVE_MIN`] so a quick "unavailable" does not turn into a busy loop.
+//! * `report_only`: never authenticate; only report successful logins (see below).
+//! * `kwallet` (session line, before `pam_kwallet5.so`): open the user's KWallet
+//!   with its Facegate wallet secret instead of the login password, so it opens
+//!   after a face login too (see [`kwallet`]).
+//!
+//! After a successful authentication the application calls `pam_setcred`. If
+//! the face did not do it (the password did), the module tells the daemon, which
+//! re-arms face authentication after a restart, the password interval, or a
+//! lockout, like Touch ID. `report_only` lines put that report into stacks that
+//! do not use the face themselves (e.g. the login screen).
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::path::Path;
@@ -29,7 +45,47 @@ pub mod code {
 }
 
 const PAM_SERVICE: c_int = 1;
+const PAM_USER: c_int = 2;
+/// `pam_setcred` flags that mean "credentials are being granted".
+const PAM_ESTABLISH_CRED: c_int = 0x2;
+const PAM_REINITIALIZE_CRED: c_int = 0x8;
+const PAM_REFRESH_CRED: c_int = 0x10;
+
+/// Shortest attempt in `noninteractive` mode.
+pub const NONINTERACTIVE_MIN: Duration = Duration::from_millis(2500);
+
+/// Name of the per-handle marker recording whether the face authenticated.
+const DATA_NAME: &CStr = c"pam_facegate_face";
+/// Marker values (only their addresses matter).
+static FACE_OK: u8 = 1;
+static FACE_NOT: u8 = 0;
 const PAM_RHOST: c_int = 4;
+const PAM_CONV: c_int = 5;
+const PAM_ERROR_MSG: c_int = 3;
+const PAM_TEXT_INFO: c_int = 4;
+
+/// `struct pam_message`.
+#[repr(C)]
+struct PamMessage {
+    msg_style: c_int,
+    msg: *const c_char,
+}
+
+/// `struct pam_response`.
+#[repr(C)]
+struct PamResponse {
+    resp: *mut c_char,
+    resp_retcode: c_int,
+}
+
+/// `struct pam_conv`.
+#[repr(C)]
+struct PamConv {
+    conv: Option<
+        unsafe extern "C" fn(c_int, *mut *const PamMessage, *mut *mut PamResponse, *mut c_void) -> c_int,
+    >,
+    appdata_ptr: *mut c_void,
+}
 
 /// Opaque `pam_handle_t`.
 #[repr(C)]
@@ -42,6 +98,107 @@ pub struct PamHandle {
 unsafe extern "C" {
     fn pam_get_user(pamh: *mut PamHandle, user: *mut *const c_char, prompt: *const c_char) -> c_int;
     fn pam_get_item(pamh: *const PamHandle, item_type: c_int, item: *mut *const c_void) -> c_int;
+    fn pam_set_data(
+        pamh: *mut PamHandle,
+        name: *const c_char,
+        data: *mut c_void,
+        cleanup: Option<unsafe extern "C" fn(*mut PamHandle, *mut c_void, c_int)>,
+    ) -> c_int;
+    fn pam_get_data(pamh: *const PamHandle, name: *const c_char, data: *mut *const c_void) -> c_int;
+}
+
+/// Options given on the module's line in the PAM stack.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+    pub noninteractive: bool,
+    pub report_only: bool,
+    pub kwallet: bool,
+}
+
+impl Options {
+    pub fn parse<'a>(args: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut o = Self::default();
+        for a in args {
+            match a {
+                "noninteractive" => o.noninteractive = true,
+                "report_only" => o.report_only = true,
+                "kwallet" => o.kwallet = true,
+                _ => {}
+            }
+        }
+        o
+    }
+
+    /// # Safety
+    /// `argv` must hold `argc` valid C strings, as libpam passes them.
+    unsafe fn from_argv(argc: c_int, argv: *const *const c_char) -> Self {
+        if argv.is_null() {
+            return Self::default();
+        }
+        let n = usize::try_from(argc).unwrap_or(0);
+        // SAFETY: libpam passes `argc` valid NUL-terminated strings.
+        let args: Vec<String> =
+            (0..n).map(|i| unsafe { CStr::from_ptr(*argv.add(i)) }.to_string_lossy().into_owned()).collect();
+        Self::parse(args.iter().map(String::as_str))
+    }
+}
+
+/// Record in the handle whether the face authenticated.
+///
+/// # Safety
+/// `pamh` must be the handle PAM passed to this module.
+unsafe fn mark(pamh: *mut PamHandle, face_ok: bool) {
+    let marker: *const u8 = if face_ok { &FACE_OK } else { &FACE_NOT };
+    // SAFETY: valid handle; the data is a pointer to a static, so no cleanup is needed.
+    unsafe { pam_set_data(pamh, DATA_NAME.as_ptr(), marker.cast_mut().cast(), None) };
+}
+
+/// PAM data name for the user seen in `pam_sm_authenticate`.
+const USER_DATA: &CStr = c"pam_facegate_user";
+
+unsafe extern "C" fn free_cstring(_pamh: *mut PamHandle, data: *mut c_void, _status: c_int) {
+    if !data.is_null() {
+        // SAFETY: `data` came from `CString::into_raw` in `remember_user`.
+        drop(unsafe { std::ffi::CString::from_raw(data.cast()) });
+    }
+}
+
+/// Store PAM_USER as it is during authentication.
+///
+/// # Safety
+/// `pamh` must be the handle PAM passed to this module.
+unsafe fn remember_user(pamh: *mut PamHandle) {
+    // SAFETY: forwarded caller contract.
+    let Some(user) = (unsafe { get_string_item(pamh, PAM_USER) }) else { return };
+    let Ok(user) = std::ffi::CString::new(user) else { return };
+    // SAFETY: valid handle; PAM owns the string from here and frees it with `free_cstring`.
+    unsafe { pam_set_data(pamh, USER_DATA.as_ptr(), user.into_raw().cast(), Some(free_cstring)) };
+}
+
+/// The user remembered by [`remember_user`], if authentication ran in this handle.
+///
+/// # Safety
+/// `pamh` must be the handle PAM passed to this module.
+unsafe fn remembered_user(pamh: *mut PamHandle) -> Option<String> {
+    let mut data: *const c_void = std::ptr::null();
+    // SAFETY: valid handle; `data` is valid for writes.
+    if unsafe { pam_get_data(pamh, USER_DATA.as_ptr(), &mut data) } != code::PAM_SUCCESS || data.is_null() {
+        return None;
+    }
+    // SAFETY: the data is the NUL-terminated string stored by `remember_user`.
+    Some(unsafe { CStr::from_ptr(data.cast()) }.to_string_lossy().into_owned())
+}
+
+/// Whether this handle's authentication was done by the face.
+///
+/// # Safety
+/// `pamh` must be the handle PAM passed to this module.
+unsafe fn face_did_it(pamh: *mut PamHandle) -> bool {
+    let mut data: *const c_void = std::ptr::null();
+    // SAFETY: valid handle; `data` is valid for writes.
+    let rc = unsafe { pam_get_data(pamh, DATA_NAME.as_ptr(), &mut data) };
+    // PAM_NO_MODULE_DATA (never marked, e.g. a `report_only` line) counts as "not the face".
+    rc == code::PAM_SUCCESS && std::ptr::eq(data.cast::<u8>(), &FACE_OK)
 }
 
 /// Map a daemon response to a PAM return code.
@@ -49,10 +206,47 @@ pub fn map_response(response: &Response) -> c_int {
     match response {
         Response::Success { .. } => code::PAM_SUCCESS,
         Response::Failure { .. } => code::PAM_AUTH_ERR,
-        Response::NotEnrolled
-        | Response::Unavailable { .. }
-        | Response::Denied { .. }
-        | Response::Pong { .. } => code::PAM_AUTHINFO_UNAVAIL,
+        _ => code::PAM_AUTHINFO_UNAVAIL,
+    }
+}
+
+/// Show an informational (or error) message through the application's conversation function.
+///
+/// # Safety
+/// `pamh` must be the handle PAM passed to this module.
+unsafe fn say(pamh: *mut PamHandle, text: &str, error: bool) {
+    let Ok(text) = std::ffi::CString::new(text) else { return };
+    let mut conv: *const c_void = std::ptr::null();
+    // SAFETY: valid handle per contract; `conv` is valid for writes.
+    if unsafe { pam_get_item(pamh, PAM_CONV, &mut conv) } != code::PAM_SUCCESS || conv.is_null() {
+        return;
+    }
+    // SAFETY: the PAM_CONV item is a `struct pam_conv` owned by the application.
+    let conv = unsafe { &*conv.cast::<PamConv>() };
+    let Some(f) = conv.conv else { return };
+    let msg = PamMessage { msg_style: if error { PAM_ERROR_MSG } else { PAM_TEXT_INFO }, msg: text.as_ptr() };
+    let mut msg_ptr: *const PamMessage = &msg;
+    let mut resp: *mut PamResponse = std::ptr::null_mut();
+    // SAFETY: one valid message; the application allocates `resp` with malloc.
+    unsafe { f(1, &mut msg_ptr, &mut resp, conv.appdata_ptr) };
+    if !resp.is_null() {
+        // SAFETY: per the PAM conversation contract the module frees the response array and strings.
+        unsafe {
+            if !(*resp).resp.is_null() {
+                libc::free((*resp).resp.cast());
+            }
+            libc::free(resp.cast());
+        }
+    }
+}
+
+/// The message to show for a daemon response, if any.
+pub fn message_for(response: &Response) -> Option<(String, bool)> {
+    match response {
+        Response::Success { .. } => Some(("Face recognised.".into(), false)),
+        Response::Failure { reason } => Some((format!("Face not recognised: {reason}"), true)),
+        Response::Unavailable { reason } => Some((format!("Face unlock unavailable: {reason}"), false)),
+        _ => None,
     }
 }
 
@@ -74,7 +268,35 @@ unsafe fn get_string_item(pamh: *mut PamHandle, item: c_int) -> Option<String> {
 
 /// # Safety
 /// `pamh` must be the handle PAM passed to this module.
-unsafe fn authenticate(pamh: *mut PamHandle) -> c_int {
+unsafe fn authenticate(pamh: *mut PamHandle, options: Options) -> c_int {
+    // Remember who is authenticating: `pam_setcred` may see another PAM_USER
+    // (sudo switches it to the target account) and also runs without any
+    // authentication (sudo's cached timestamp).
+    // SAFETY: forwarded caller contract.
+    unsafe { remember_user(pamh) };
+    if options.report_only {
+        return code::PAM_IGNORE;
+    }
+    // SAFETY: forwarded caller contract.
+    unsafe { mark(pamh, false) };
+    let started = std::time::Instant::now();
+    // SAFETY: forwarded caller contract.
+    let rc = unsafe { try_face(pamh) };
+    if rc == code::PAM_SUCCESS {
+        // SAFETY: forwarded caller contract.
+        unsafe { mark(pamh, true) };
+    }
+    if options.noninteractive
+        && let Some(rest) = NONINTERACTIVE_MIN.checked_sub(started.elapsed())
+    {
+        std::thread::sleep(rest);
+    }
+    rc
+}
+
+/// # Safety
+/// `pamh` must be the handle PAM passed to this module.
+unsafe fn try_face(pamh: *mut PamHandle) -> c_int {
     let config = Config::load(Path::new(facegate_core::DEFAULT_CONFIG_PATH)).unwrap_or_default();
     if !config.core.enabled {
         return code::PAM_IGNORE;
@@ -98,10 +320,27 @@ unsafe fn authenticate(pamh: *mut PamHandle) -> c_int {
     // SAFETY: forwarded caller contract.
     let service = unsafe { get_string_item(pamh, PAM_SERVICE) }.unwrap_or_default();
 
+    let socket = Path::new(ipc::DEFAULT_SOCKET);
+    // Stay silent for users without a face: ask first (fast, no camera).
+    match ipc::call(socket, &Request::List { user: user.clone() }, Duration::from_secs(2)) {
+        Ok(Response::Faces { faces }) if !faces.is_empty() => {}
+        _ => return code::PAM_AUTHINFO_UNAVAIL,
+    }
+    let messages = config.core.show_messages;
+    if messages {
+        // SAFETY: forwarded caller contract.
+        unsafe { say(pamh, "Looking for your face…", false) };
+    }
     // Give the daemon the configured attempt time plus a margin for IPC.
     let timeout = Duration::from_secs(u64::from(config.core.timeout_secs) + 2);
-    match ipc::call(Path::new(ipc::DEFAULT_SOCKET), &Request::Authenticate { user, service }, timeout) {
-        Ok(response) => map_response(&response),
+    match ipc::call(socket, &Request::Authenticate { user, service }, timeout) {
+        Ok(response) => {
+            if messages && let Some((text, error)) = message_for(&response) {
+                // SAFETY: forwarded caller contract.
+                unsafe { say(pamh, &text, error) };
+            }
+            map_response(&response)
+        }
         Err(_) => code::PAM_AUTHINFO_UNAVAIL,
     }
 }
@@ -114,20 +353,125 @@ unsafe fn authenticate(pamh: *mut PamHandle) -> c_int {
 pub unsafe extern "C" fn pam_sm_authenticate(
     pamh: *mut PamHandle,
     _flags: c_int,
-    _argc: c_int,
-    _argv: *const *const c_char,
+    argc: c_int,
+    argv: *const *const c_char,
 ) -> c_int {
     // A panic must never unwind into libpam's C frames.
-    // SAFETY: libpam passes a valid handle.
-    std::panic::catch_unwind(|| unsafe { authenticate(pamh) }).unwrap_or(code::PAM_AUTHINFO_UNAVAIL)
+    // SAFETY: libpam passes a valid handle and arguments.
+    std::panic::catch_unwind(|| unsafe { authenticate(pamh, Options::from_argv(argc, argv)) })
+        .unwrap_or(code::PAM_AUTHINFO_UNAVAIL)
 }
 
-/// PAM entry point: credentials. Facegate sets none.
+pub mod kwallet {
+    //! Hand KWallet its password at login, in place of the login password.
+    //!
+    //! `pam_kwallet5` keeps the typed password (the text, NUL-terminated,
+    //! malloc'd) in the PAM handle as data `kwallet5_key`; its session hook
+    //! derives the wallet key from it (see [`facegate_core::kwallet`]) and
+    //! opens the wallet. After a face login there is no password. This module,
+    //! placed just before that hook, puts the user's Facegate wallet secret
+    //! there instead, for face and password logins alike; the wallet's
+    //! password is that secret (`facegate wallet-setup`).
+
+    pub use facegate_core::kwallet::{derive, opens, read_salt, wallet_path};
+
+    /// PAM data name used by pam_kwallet5.
+    pub const DATA_NAME: &std::ffi::CStr = c"kwallet5_key";
+}
+
+/// Home directory of a user, via `getpwnam_r`.
+fn home_of(user: &str) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let name = std::ffi::CString::new(user).ok()?;
+    let mut buf = vec![0 as c_char; 16 * 1024];
+    // SAFETY: `passwd` is plain old data; all-zero is a valid value.
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: all pointers are valid for the duration of the call and `buf.len()` is its size.
+    let rc = unsafe { libc::getpwnam_r(name.as_ptr(), &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result) };
+    if rc != 0 || result.is_null() || pwd.pw_dir.is_null() {
+        return None;
+    }
+    // SAFETY: on success `pw_dir` points to a NUL-terminated string inside `buf`.
+    let dir = unsafe { CStr::from_ptr(pwd.pw_dir) };
+    Some(std::ffi::OsStr::from_bytes(dir.to_bytes()).into())
+}
+
+/// Frees a `kwallet5_key` string (after wiping it) when the handle ends.
+unsafe extern "C" fn free_key(_pamh: *mut PamHandle, data: *mut c_void, _status: c_int) {
+    if !data.is_null() {
+        // SAFETY: `data` is the NUL-terminated malloc'd string from `open_session`.
+        unsafe {
+            let len = libc::strlen(data.cast());
+            std::ptr::write_bytes(data.cast::<u8>(), 0, len);
+            libc::free(data);
+        }
+    }
+}
+
+/// # Safety
+/// `pamh` must be the handle PAM passed to this module.
+unsafe fn open_session(pamh: *mut PamHandle, options: Options) {
+    if !options.kwallet {
+        return;
+    }
+    // SAFETY: forwarded caller contract.
+    let Some(user) = (unsafe { get_string_item(pamh, PAM_USER) }) else { return };
+    let Some(home) = home_of(&user) else { return };
+    let Some(salt) = kwallet::read_salt(&home) else { return };
+    // Only a wallet set up with `facegate wallet-setup` (at least a file to check).
+    let Ok(file) = std::fs::read(kwallet::wallet_path(&home)) else { return };
+    let req = Request::WalletSecret { user };
+    let Ok(Response::Secret { secret }) =
+        ipc::call(Path::new(ipc::DEFAULT_SOCKET), &req, Duration::from_secs(2))
+    else {
+        return;
+    };
+    let mut key = kwallet::derive(secret.0.as_bytes(), &salt);
+    // Never replace a working password (typed at login) with one that does
+    // not open this wallet, for example when its password was not changed.
+    let opens = kwallet::opens(&file, &key).unwrap_or(false);
+    key.fill(0);
+    if !opens || secret.0.as_bytes().contains(&0) {
+        return;
+    }
+    let len = secret.0.len();
+    // SAFETY: plain allocation; checked for null below.
+    let buf = unsafe { libc::malloc(len + 1) }.cast::<u8>();
+    if !buf.is_null() {
+        // SAFETY: `buf` holds len + 1 bytes: the secret and a NUL. PAM owns it
+        // from here (replacing, and freeing, pam_kwallet5's copy of the typed
+        // password) and frees it with `free_key`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(secret.0.as_ptr(), buf, len);
+            *buf.add(len) = 0;
+            pam_set_data(pamh, kwallet::DATA_NAME.as_ptr(), buf.cast(), Some(free_key));
+        }
+    }
+}
+
+/// PAM entry point: open session (only does something with the `kwallet` option).
+///
+/// # Safety
+/// Called by libpam with a valid handle and arguments.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pam_sm_open_session(
+    pamh: *mut PamHandle,
+    _flags: c_int,
+    argc: c_int,
+    argv: *const *const c_char,
+) -> c_int {
+    // SAFETY: libpam passes a valid handle and arguments.
+    let _ = std::panic::catch_unwind(|| unsafe { open_session(pamh, Options::from_argv(argc, argv)) });
+    code::PAM_IGNORE
+}
+
+/// PAM entry point: close session (nothing to do).
 ///
 /// # Safety
 /// Called by libpam.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pam_sm_setcred(
+pub unsafe extern "C" fn pam_sm_close_session(
     _pamh: *mut PamHandle,
     _flags: c_int,
     _argc: c_int,
@@ -136,9 +480,69 @@ pub unsafe extern "C" fn pam_sm_setcred(
     code::PAM_IGNORE
 }
 
+/// Whether `pam_setcred` flags mean a successful authentication is being completed.
+pub fn grants_credentials(flags: c_int) -> bool {
+    flags & (PAM_ESTABLISH_CRED | PAM_REINITIALIZE_CRED | PAM_REFRESH_CRED) != 0
+}
+
+/// # Safety
+/// `pamh` must be the handle PAM passed to this module.
+unsafe fn setcred(pamh: *mut PamHandle, flags: c_int) {
+    // SAFETY: forwarded caller contract.
+    if !grants_credentials(flags) || unsafe { face_did_it(pamh) } {
+        return;
+    }
+    // Only for a handle in which authentication ran, and for the user who authenticated.
+    // SAFETY: forwarded caller contract.
+    let Some(user) = (unsafe { remembered_user(pamh) }) else { return };
+    let req = Request::PasswordConfirmed { user };
+    // Best effort: a missing daemon must never slow down or break a login.
+    let _ = ipc::call(Path::new(ipc::DEFAULT_SOCKET), &req, Duration::from_millis(800));
+}
+
+/// PAM entry point: credentials. Facegate sets none, but uses the call to
+/// learn that the user just authenticated without their face.
+///
+/// # Safety
+/// Called by libpam.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pam_sm_setcred(
+    pamh: *mut PamHandle,
+    flags: c_int,
+    _argc: c_int,
+    _argv: *const *const c_char,
+) -> c_int {
+    // SAFETY: libpam passes a valid handle.
+    let _ = std::panic::catch_unwind(|| unsafe { setcred(pamh, flags) });
+    code::PAM_IGNORE
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn messages() {
+        assert_eq!(message_for(&Response::Success { similarity: 0.9 }).unwrap().0, "Face recognised.");
+        assert!(message_for(&Response::Failure { reason: "x".into() }).unwrap().1);
+        assert!(message_for(&Response::NotEnrolled).is_none());
+    }
+
+    #[test]
+    fn options_and_flags() {
+        assert_eq!(
+            Options::parse(["noninteractive"]),
+            Options { noninteractive: true, ..Options::default() }
+        );
+        assert_eq!(
+            Options::parse(["report_only", "bogus"]),
+            Options { report_only: true, ..Options::default() }
+        );
+        assert!(Options::parse(["kwallet"]).kwallet);
+        assert!(grants_credentials(PAM_ESTABLISH_CRED));
+        assert!(grants_credentials(PAM_REFRESH_CRED | 0x8000));
+        assert!(!grants_credentials(0x4), "PAM_DELETE_CRED");
+    }
 
     #[test]
     fn only_success_grants_access() {

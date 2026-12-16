@@ -16,6 +16,11 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 facegate-core.workspace = true
+libc.workspace = true
 
 [lints]
 workspace = true
+
+[[example]]
+name = "pam_kwallet_probe"
+crate-type = ["cdylib"]

@@ -4,6 +4,7 @@
 
 [core]
 enabled = true
+show_messages = true      # "Looking for your face..." on login/lock screens and in sudo
 timeout_secs = 4          # hard limit for one attempt (1-30)
 deny_remote = true        # never use face auth for remote (SSH) PAM sessions
 
@@ -11,16 +12,25 @@ deny_remote = true        # never use face auth for remote (SSH) PAM sessions
 # device = "/dev/video2"  # unset = auto-detect, preferring IR cameras
 policy = "ir-only"        # "ir-only" (Tier A/B) or "allow-rgb" (Tier C, spoofable)
 enable_emitter = true
-warmup_frames = 5
+emitter_dir = "/etc/facegate/emitters"
+warmup_frames = 0         # frames to discard after the stream starts
 
 [recognition]
-threshold = 0.55          # cosine similarity; higher = stricter
+model_dir = "/usr/share/facegate/models"
+threshold = 0.5           # cosine similarity; higher = stricter
 required_matches = 2      # consecutive matching frames
 
 [security]
-require_liveness = true
+require_liveness = true   # face must be lit by the camera's strobing IR emitter
 lockout_after = 5         # failed attempts before face auth is locked
-lockout_secs = 300
+lockout_secs = 300        # typing the password also ends a lockout
+password_after_boot = true   # face stays off after a restart until the password is typed once
+password_interval_hours = 48 # require the password again after this long without it (0 = never)
 
 [privacy]
 snapshot_failures = false # snapshots are biometric data; keep off unless required
+
+[ui]
+# Login-screen accounts whose on-screen overlay may show the face scan
+# (state only, never images). Remove a name to hide the overlay there.
+greeter_users = ["plasmalogin", "sddm", "gdm", "lightdm"]

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Face Unlock Indicator
+Comment=Shows face scans and enrolment progress on screen
+Exec=facegate-overlay
+Icon=camera-web
+Terminal=false
+NoDisplay=true

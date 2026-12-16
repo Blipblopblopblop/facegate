@@ -1,0 +1,36 @@
+post_install() {
+  # Encrypt templates at rest with a TPM-sealed key (before the daemon starts).
+  /usr/bin/facegate-keygen >/dev/null 2>&1 || true
+  systemctl enable --now facegated.service >/dev/null 2>&1 || true
+  cat <<'MSG'
+==> Facegate installed.
+    1. Open "Face Unlock" from the application menu and set up your face.
+    2. In the same app, choose where to use it (lock screen, login screen, sudo).
+    If the camera image stays dark, run:  sudo facegate emitter-configure
+    The on-screen face scan indicator starts with your next login
+    (now: systemctl --user start facegate-overlay).
+MSG
+}
+
+post_upgrade() {
+  /usr/bin/facegate-keygen >/dev/null 2>&1 || true
+  systemctl try-restart facegated.service >/dev/null 2>&1 || true
+}
+
+pre_remove() {
+  if grep -qsF '# added by facegate (wallet)' /etc/pam.d/*; then
+    cat <<'MSG'
+==> KWallet was set up with Facegate (facegate wallet-setup): its password is the
+    Facegate wallet key, not your login password. Before it is gone, note it with
+    `facegate wallet-secret` or run `facegate wallet-undo`.
+MSG
+    /usr/bin/facegate-pam wallet-disable >/dev/null 2>&1 || true
+  fi
+  # Remove our PAM lines so login keeps working without the module.
+  for f in /etc/pam.d/*; do
+    if grep -qF '# added by facegate' "$f" 2>/dev/null; then
+      /usr/bin/facegate-pam disable "$(basename "$f")" >/dev/null 2>&1 || true
+    fi
+  done
+  systemctl disable --now facegated.service >/dev/null 2>&1 || true
+}

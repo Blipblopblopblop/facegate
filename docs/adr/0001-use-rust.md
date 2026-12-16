@@ -12,7 +12,7 @@ surface. Howdy uses Python, OpenCV and dlib, which causes frequent breakage on
 distro Python upgrades and slow cold starts.
 
 ## Decision
-Write every component in Rust (edition 2024, MSRV 1.85). Use `unsafe` only
+Write every component in Rust (edition 2024, MSRV 1.88). Use `unsafe` only
 for FFI (PAM, ioctl, getsockopt). Every `unsafe` block carries a `SAFETY:`
 comment, which clippy enforces.
 

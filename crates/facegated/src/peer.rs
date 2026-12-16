@@ -5,8 +5,21 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 
+/// Process id and effective uid of the peer, from `SO_PEERCRED`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Peer {
+    pub pid: u32,
+    pub uid: u32,
+}
+
 /// Effective uid of the peer, from `SO_PEERCRED`.
+#[cfg(test)]
 pub fn uid(stream: &UnixStream) -> io::Result<u32> {
+    credentials(stream).map(|p| p.uid)
+}
+
+/// Credentials of the peer, from `SO_PEERCRED`.
+pub fn credentials(stream: &UnixStream) -> io::Result<Peer> {
     let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: `cred` and `len` are valid for writes and `len` holds the size of `cred`.
@@ -22,7 +35,7 @@ pub fn uid(stream: &UnixStream) -> io::Result<u32> {
     if rc != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(cred.uid)
+    Ok(Peer { pid: cred.pid as u32, uid: cred.uid })
 }
 
 /// Login name for a uid, via `getpwuid_r`.

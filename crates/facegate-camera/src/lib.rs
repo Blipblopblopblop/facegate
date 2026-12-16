@@ -1,9 +1,11 @@
-//! Camera discovery and (from milestone M1) V4L2 frame capture.
+//! Camera discovery and V4L2 frame capture.
 //!
-//! Discovery reads `/sys/class/video4linux`, so it needs no device access and
-//! works for unprivileged users. Classification as IR is a heuristic at this
-//! stage; M1 replaces it with a V4L2 format probe (`GREY`/`Y8`/`Y16` capture
-//! formats) plus the hardware database in `hardware/devices.toml`.
+//! Discovery reads `/sys/class/video4linux` and then asks each node which
+//! capture formats it offers: a node that streams 8-bit grayscale (`GREY`) is
+//! an IR camera. Name heuristics are only the fallback for nodes that cannot be
+//! opened (e.g. busy or no permission).
+
+pub mod capture;
 
 use std::fs;
 use std::io;
@@ -33,6 +35,8 @@ pub struct Camera {
     /// USB `vendor:product` when the camera is on USB, e.g. `0bda:5634`.
     pub usb_id: Option<String>,
     pub kind: SensorKind,
+    /// Capture formats (FourCC) offered by the node; empty if it could not be opened.
+    pub formats: Vec<String>,
 }
 
 /// Guess the sensor kind from the driver name.
@@ -65,8 +69,27 @@ fn usb_id(node: &Path) -> Option<String> {
     None
 }
 
-/// List video nodes under `sysfs_root` (normally [`SYSFS_V4L`]), sorted by device path.
-pub fn list(sysfs_root: &Path) -> io::Result<Vec<Camera>> {
+/// Capture formats of a video node, or `None` if it cannot be opened.
+pub fn capture_formats(device: &Path) -> Option<Vec<String>> {
+    use v4l::video::Capture as _;
+    let dev = v4l::Device::with_path(device).ok()?;
+    let formats = dev.enum_formats().unwrap_or_default();
+    Some(formats.into_iter().filter_map(|d| d.fourcc.str().ok().map(str::to_owned)).collect())
+}
+
+/// List capture nodes under [`SYSFS_V4L`], probing their formats.
+pub fn list_system() -> io::Result<Vec<Camera>> {
+    list(Path::new(SYSFS_V4L), true)
+}
+
+/// The first infrared camera, if any.
+pub fn find_ir() -> io::Result<Option<Camera>> {
+    Ok(list_system()?.into_iter().find(|c| c.kind == SensorKind::Infrared))
+}
+
+/// List video nodes under `sysfs_root`, sorted by device path. With
+/// `probe_formats`, each `/dev` node is opened to read its capture formats.
+pub fn list(sysfs_root: &Path, probe_formats: bool) -> io::Result<Vec<Camera>> {
     let entries = match fs::read_dir(sysfs_root) {
         Ok(e) => e,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -79,12 +102,19 @@ pub fn list(sysfs_root: &Path) -> io::Result<Vec<Camera>> {
         let Some(node) = file_name.to_str().filter(|n| n.starts_with("video")) else { continue };
         let path = entry.path();
         let name = read_trimmed(&path.join("name")).unwrap_or_default();
-        cams.push(Camera {
-            device: Path::new("/dev").join(node),
-            kind: classify(&name),
-            usb_id: usb_id(&path),
-            name,
-        });
+        let device = Path::new("/dev").join(node);
+        let formats = if probe_formats { capture_formats(&device) } else { None };
+        // Metadata nodes have no capture formats: skip them when we could look.
+        if formats.as_ref().is_some_and(Vec::is_empty) {
+            continue;
+        }
+        let kind = match &formats {
+            Some(f) if f.iter().any(|f| f == "GREY") => SensorKind::Infrared,
+            Some(_) if classify(&name) == SensorKind::Infrared => SensorKind::Infrared,
+            Some(_) => SensorKind::Rgb,
+            None => classify(&name),
+        };
+        cams.push(Camera { device, kind, formats: formats.unwrap_or_default(), usb_id: usb_id(&path), name });
     }
     cams.sort_by(|a, b| a.device.cmp(&b.device));
     Ok(cams)
@@ -112,7 +142,7 @@ mod tests {
             fs::create_dir_all(root.join(node)).unwrap();
             fs::write(root.join(node).join("name"), format!("{name}\n")).unwrap();
         }
-        let cams = list(&root).unwrap();
+        let cams = list(&root, false).unwrap();
         fs::remove_dir_all(&root).unwrap();
 
         assert_eq!(cams.len(), 2);
@@ -124,6 +154,6 @@ mod tests {
 
     #[test]
     fn missing_sysfs_is_empty() {
-        assert!(list(Path::new("/nonexistent/facegate")).unwrap().is_empty());
+        assert!(list(Path::new("/nonexistent/facegate"), false).unwrap().is_empty());
     }
 }

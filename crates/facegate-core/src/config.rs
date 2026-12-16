@@ -17,6 +17,7 @@ pub struct Config {
     pub recognition: RecognitionConfig,
     pub security: SecurityConfig,
     pub privacy: PrivacyConfig,
+    pub ui: UiConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,6 +25,8 @@ pub struct Config {
 pub struct CoreConfig {
     /// Master switch. When `false` the PAM module returns `PAM_IGNORE` immediately.
     pub enabled: bool,
+    /// Show "Looking for your face…" style messages through PAM.
+    pub show_messages: bool,
     /// Hard limit for one authentication attempt, in seconds.
     pub timeout_secs: u32,
     /// Refuse face authentication when the PAM session has a remote host (e.g. SSH).
@@ -32,7 +35,7 @@ pub struct CoreConfig {
 
 impl Default for CoreConfig {
     fn default() -> Self {
-        Self { enabled: true, timeout_secs: 4, deny_remote: true }
+        Self { enabled: true, show_messages: true, timeout_secs: 4, deny_remote: true }
     }
 }
 
@@ -52,21 +55,31 @@ pub struct CameraConfig {
     /// Explicit device such as `/dev/video2`. `None` means auto-detect.
     pub device: Option<PathBuf>,
     pub policy: CameraPolicy,
-    /// Try to switch on the IR emitter before capturing.
+    /// Try to switch on the IR emitter before capturing, using the controls in `emitter_dir`.
     pub enable_emitter: bool,
-    /// Frames to discard while auto-exposure settles.
+    /// Directory of emitter configurations (`*.toml`, see `facegate emitter-probe`).
+    pub emitter_dir: PathBuf,
+    /// Frames to discard after the stream starts (most IR cameras need none).
     pub warmup_frames: u32,
 }
 
 impl Default for CameraConfig {
     fn default() -> Self {
-        Self { device: None, policy: CameraPolicy::IrOnly, enable_emitter: true, warmup_frames: 5 }
+        Self {
+            device: None,
+            policy: CameraPolicy::IrOnly,
+            enable_emitter: true,
+            emitter_dir: PathBuf::from("/etc/facegate/emitters"),
+            warmup_frames: 0,
+        }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RecognitionConfig {
+    /// Directory holding the ONNX models.
+    pub model_dir: PathBuf,
     /// Minimum cosine similarity (0.0 to 1.0) for a match. Higher means stricter.
     pub threshold: f32,
     /// Consecutive matching frames required before success.
@@ -75,24 +88,38 @@ pub struct RecognitionConfig {
 
 impl Default for RecognitionConfig {
     fn default() -> Self {
-        Self { threshold: 0.55, required_matches: 2 }
+        Self { model_dir: PathBuf::from("/usr/share/facegate/models"), threshold: 0.5, required_matches: 2 }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SecurityConfig {
-    /// Require IR liveness checks to pass (strongly recommended).
+    /// Require the strobe liveness check: the face must be lit by the camera's
+    /// own IR emitter in sync with capture. Cameras that do not strobe their
+    /// emitter cannot pass it; set to `false` to allow them (weaker).
     pub require_liveness: bool,
     /// Failed face attempts before face auth is locked for the user.
     pub lockout_after: u32,
-    /// Lockout duration in seconds.
+    /// Lockout duration in seconds. Typing the password also ends a lockout.
     pub lockout_secs: u32,
+    /// Like Touch ID: after the daemon starts (boot, update) face authentication
+    /// stays off for a user until they have typed their password once.
+    pub password_after_boot: bool,
+    /// Require the password again when it has not been used for this many
+    /// hours (Touch ID uses 48). 0 disables the rule.
+    pub password_interval_hours: u32,
 }
 
 impl Default for SecurityConfig {
     fn default() -> Self {
-        Self { require_liveness: true, lockout_after: 5, lockout_secs: 300 }
+        Self {
+            require_liveness: true,
+            lockout_after: 5,
+            lockout_secs: 300,
+            password_after_boot: true,
+            password_interval_hours: 48,
+        }
     }
 }
 
@@ -101,6 +128,21 @@ impl Default for SecurityConfig {
 pub struct PrivacyConfig {
     /// Save a snapshot of failed attempts. Off by default: snapshots are biometric data.
     pub snapshot_failures: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiConfig {
+    /// Accounts that run login-screen greeters. Their overlay is shown every
+    /// account's authentication progress (never images), so the login screen
+    /// can animate the face scan. Empty disables the overlay on login screens.
+    pub greeter_users: Vec<String>,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self { greeter_users: ["plasmalogin", "sddm", "gdm", "lightdm"].map(String::from).to_vec() }
+    }
 }
 
 impl Config {

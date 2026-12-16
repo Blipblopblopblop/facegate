@@ -13,7 +13,7 @@
 | **FAR / FRR** | False accept rate (wrong person accepted) and false reject rate (right person refused) |
 | **IR** | Infrared, here near-IR at about 850–940 nm |
 | **Liveness / PAD** | Presentation attack detection: telling a real face from a photo, screen or mask |
-| **MSRV** | Minimum supported Rust version (1.85) |
+| **MSRV** | Minimum supported Rust version (1.88) |
 | **ONNX** | Open Neural Network Exchange, a portable model format run by ONNX Runtime |
 | **PAM** | Pluggable Authentication Modules, the Linux login framework |
 | **SO_PEERCRED** | Socket option that reports the uid/gid/pid of the process on the other end |

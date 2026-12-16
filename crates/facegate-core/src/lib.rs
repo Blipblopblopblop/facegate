@@ -8,7 +8,9 @@
 pub mod config;
 pub mod embedding;
 pub mod error;
+pub mod frame;
 pub mod ipc;
+pub mod kwallet;
 pub mod store;
 
 pub use error::{Error, Result};
